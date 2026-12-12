@@ -1,7 +1,8 @@
 // 棋局：事件紀錄＋規則判定。純邏輯，不碰 DOM、網路，可以用 node --test 測。
 //
 // 棋局狀態是一串只會往後加的事件（見架構文件第 7 節）：
-//   { type: 'MOVE',       ply, uci, by }      走子；ply = 走完後盤面上的半回合數
+//   { type: 'MOVE',       ply, uci, clock, by }  走子；ply = 走完後盤面上的半回合數，
+//                                             clock = 走完這步（含加秒）剩下的毫秒數，不計時是 null
 //   { type: 'CLAIM_DRAW', ply, reason, by }   要求和棋：reason 是 'threefold' 或 'fifty'
 //   { type: 'RESIGN',     ply, by }           投降
 // 名稱和欄位跟第 6 節的訊息相同（訊息另外帶 v）。by 是 'w' 或 'b'：
@@ -79,9 +80,9 @@ export class Game {
     return null;
   }
 
-  /** 輪到的一方走一步；合法就回傳事件，不合法回傳 null */
-  move(uci) {
-    const e = { type: 'MOVE', ply: this.#ply + 1, uci, by: this.turn };
+  /** 輪到的一方走一步；合法就回傳事件，不合法回傳 null。clock 是走完剩下的毫秒數，不計時給 null */
+  move(uci, clock = null) {
+    const e = { type: 'MOVE', ply: this.#ply + 1, uci, clock, by: this.turn };
     return this.apply(e) ? e : null;
   }
 
@@ -104,6 +105,8 @@ export class Game {
     if (this.over || !e || typeof e !== 'object') return false;
     if (e.type === 'MOVE') {
       if (e.by !== this.turn || e.ply !== this.#ply + 1 || typeof e.uci !== 'string' || !UCI.test(e.uci)) return false;
+      if (e.clock != null && !(Number.isSafeInteger(e.clock) && e.clock >= 0)) return false;
+      e = { ...e, clock: e.clock ?? null };
       const from = e.uci.slice(0, 2);
       const legal = this.#chess.moves({ square: from, verbose: true }).find(m => m.lan === e.uci);
       if (!legal) return false;

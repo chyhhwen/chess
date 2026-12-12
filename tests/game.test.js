@@ -10,7 +10,7 @@ const KNIGHTS_DANCE = ['g1f3', 'g8f6', 'f3g1', 'f6g8'];   // 走一輪回到原�
 test('開局由白方先走，走子會產生事件', () => {
   const g = new Game();
   assert.equal(g.turn, 'w');
-  assert.deepEqual(g.move('e2e4'), { type: 'MOVE', ply: 1, uci: 'e2e4', by: 'w' });
+  assert.deepEqual(g.move('e2e4'), { type: 'MOVE', ply: 1, uci: 'e2e4', clock: null, by: 'w' });
   assert.equal(g.turn, 'b');
   assert.equal(g.ply, 1);
   assert.equal(g.v, 1);

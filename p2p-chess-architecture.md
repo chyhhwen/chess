@@ -63,6 +63,8 @@
 
 **NAT 穿透**：預設只用公開 STUN。嚴格 NAT、公司網路、電信業者的 CGNAT（手機行動網路常見）會連不上，需要 TURN。
 第一版先不接 TURN，連不上時在 UI 顯示「連線失敗，可能是網路環境限制」。實測若常連不上（尤其是手機行動網路），再接免費 TURN 服務；帳密得寫在前端，等於公開，可能被別人用掉額度。
+- PeerJS 1.5.5 預設的 ICE 設定除了 Google STUN，還帶了 peerjs.com 的免費 TURN（`eu-0`／`us-0.turn.peerjs.com`，共用帳密）。為了照上面的決定，`net.js` 把 ICE 設定整個蓋掉，只留 `stun:stun.l.google.com:19302`
+- 之後要接 TURN，改 `net.js` 的 `ICE_SERVERS` 一行就好。最省事的是直接改回 PeerJS 預設（不用註冊），但那是大家共用的中繼，不保證穩定
 
 ---
 
@@ -82,10 +84,14 @@
 ```
 
 - **房間碼**：6 碼，只用大寫英文和數字，排除容易看錯的 0/O、1/I/L，輸入不分大小寫。不含任何個資，放在網址 hash（`#K7M2QX`）方便分享
+  - 用 `crypto.getRandomValues` 產生，捨棄 248～255 讓 31 個字機率一樣。撞到別人正在用的（PeerJS 回 `unavailable-id`）就換一個，最多試 5 次
+  - 輸入框也接受整個邀請連結，空白和連字號會忽略
+  - 加入者的網址帶著房間碼（重新整理會再連一次）；房主的網址不帶，免得房主重新整理變成去加入自己的房間
 - **peer id**：房主用 `p2pchess-<房間碼>`，加前綴避免和別人的 PeerJS 專案撞名；加入者用隨機 id。雙方在 HELLO 交換實際的 peer id，重連時用（見第 8 節）
 - **HELLO**：帶 `proto`（協定版本）、`app`（程式版本）、`peerId`；重連時另外帶 `gameId` 和 `token`
 - **版本不符**：`proto` 不同時，版本較舊的一方顯示「請重新整理」，不是直接拒絕。GitHub Pages 有 10 分鐘快取，又沒有 build、檔名不帶 hash，剛部署完可能一邊新一邊舊
-- **顏色分配**：房主決定（隨機或指定），寫在 GAME_START
+  - 兩邊都會斷線，但先等對方關（最多 1.5 秒），讓對方也收到自己的 HELLO、知道是哪一邊要重新整理。加入者比較新時，加入者看到「房主的網頁版本比較舊」；加入者比較舊時，房主繼續等人
+- **顏色分配**：房主決定（隨機或指定），寫在 GAME_START。`color` 是**加入者**執的顏色，房主執另一色
 - **token**：GAME_START 時房主產生一組隨機 token 給加入者，雙方都存起來，整個房間沿用。重連的 HELLO 必須帶正確的 token；已經有加入者之後，沒帶 token 或 token 不符的連線一律回 `ROOM_FULL` 再斷開，避免連結被轉傳後有人頂替位子
 
 ---
@@ -117,8 +123,8 @@
 |---|---|---|---|
 | `HELLO` | 雙向 | `proto`, `app`, `peerId`, `gameId`?, `token`? | 連上後的第一則（見第 4 節） |
 | `ROOM_FULL` | 雙向 | — | token 不符或已有加入者，送出後斷開 |
-| `GAME_START` | 房主→加入者 | `gameId`, `color`, `timeControl`, `token` | 開新局，再來一局也用這則 |
-| `MOVE` | 雙向 | `v`, `ply`, `uci`, `clock` | 事件。`clock` = 走子方走完這步（含加秒）剩下的毫秒數 |
+| `GAME_START` | 房主→加入者 | `gameId`, `color`, `timeControl`, `token` | 開新局，再來一局也用這則。`color` = 加入者的顏色；`timeControl` = `null`（不計時）或 `{ initial, increment }`（毫秒） |
+| `MOVE` | 雙向 | `v`, `ply`, `uci`, `clock` | 事件。`clock` = 走子方走完這步（含加秒）剩下的毫秒數，不計時是 `null` |
 | `OFFER_DRAW` | 雙向 | `ply` | 提和（請求） |
 | `ACCEPT_DRAW` | 雙向 | `v`, `ply` | 事件：同意和棋，終局 |
 | `DECLINE_DRAW` | 雙向 | `ply` | 拒絕提和 |
@@ -138,6 +144,8 @@
 - **棋步格式用 UCI**（`e2e4`、`e7e8q`），不用 SAN。UCI 沒有歧義，也好解析。`SYNC` 和 localStorage 存的也是 UCI，PGN 只在匯出時產生
 - `CHAT` 的文字最多 200 字，一律當純文字顯示（用 `textContent`，不用 `innerHTML`）
 - 原本的 `seq`／`ACK` 拿掉了：DataChannel 本身可靠有序，排序看 `v` 就夠，棋鐘也用不到 ACK
+- **收訊息先驗證**（`protocol.js` 的 `parseMessage`）：超過 256 KB、不是 JSON、`type` 不認得、欄位格式不對的一律丟掉，只留認得的欄位。版本不同的 `HELLO` 只取 `proto`，別的版本欄位可能不一樣，但還是要看得出版本
+- **PeerJS 用 `serialization: 'raw'`、`reliable: true`**：自己 `JSON.stringify`，不用 PeerJS 預設的 BinaryPack；`reliable` 才會建有序的 DataChannel。房主遇到不是這種設定的連線直接關掉
 
 ---
 
@@ -214,6 +222,9 @@
 ## 8. 斷線與重連
 
 - **偵測**：每 3 秒送一次 `PING`，連續 3 次沒有 `PONG` 視為斷線。另外監聽 DataChannel 關閉和 `RTCPeerConnection` 的連線狀態，可以更早發現
+  - 里程碑 2 先做了後面兩項：關分頁、重新整理時（`pagehide`）主動關掉 PeerJS，對方馬上收到 DataChannel 關閉；網路斷了或當掉時，看 `connectionState` 變成 `failed`（實測約 20 秒）
+  - 實測發現：分頁被直接關掉時瀏覽器不會通知對方，對方的 `iceConnectionState` 停在 `disconnected`、不會變成 `failed`，而 PeerJS 只在 `failed` 時關連線，所以一定要自己看 `connectionState`
+  - 送出 `LEAVE`、`ROOM_FULL` 這類最後一則訊息後，要等對方關（最多 1.5 秒）再關：PeerJS 的 `close()` 會馬上關掉整條 `RTCPeerConnection`，還沒送完的訊息會不見
 - **回到前景**：手機鎖螢幕或切到別的 App 時，瀏覽器常會暫停頁面，連線很容易斷。`visibilitychange` 回到前景時立刻送 `PING` 檢查，沒回應就馬上重連，不等退避
 - **防止休眠**：對局中用 Screen Wake Lock 防止螢幕自動關閉（頁面回到前景時要重新申請）
 - **保存**：每個事件之後，以及棋鐘每隔幾秒，把 `{ gameId, roomCode, role, myColor, token, myPeerId, peerPeerId, timeControl, events, clocks, savedAt }` 存進 localStorage
@@ -236,7 +247,7 @@
 | 限制 | 原因 | 第一版的態度 |
 |---|---|---|
 | 無法防作弊 | 對方可以開引擎、改前端程式 | 接受。定位是「跟朋友玩」 |
-| 部分網路連不上 | 沒有 TURN 中繼 | 接受，顯示說明；實測失敗多再接免費 TURN |
+| 部分網路連不上 | 沒有 TURN 中繼（PeerJS 預設帶的 TURN 也關掉了，見第 3 節） | 接受，顯示說明；實測失敗多再接免費 TURN |
 | 依賴第三方信令 | PeerJS 公開伺服器 | 接受；服務掛了就無法開新局或重連，已連線的不受影響 |
 | 棋鐘可以被竄改 | 時間由各端自己回報 | 接受 |
 | 斷線可以拿來停錶 | 斷線期間棋鐘暫停 | 接受；斷線超過 2 分鐘，對方可以宣告勝利 |
@@ -256,11 +267,12 @@
 │   └── style.css       # 含 RWD，不另做手機版
 ├── js/
 │   ├── main.js         # 進入點、畫面切換
-│   ├── net.js          # PeerJS 包裝：連線、送收、重連
-│   ├── protocol.js     # 訊息定義、欄位驗證
+│   ├── net.js          # PeerJS 包裝：開房間、加入、把連線包成 link（唯一碰 PeerJS 的檔案）
+│   ├── session.js      # 一場連線對局的協定邏輯：HELLO、GAME_START、事件收送、ROOM_FULL、LEAVE
+│   ├── protocol.js     # 協定版本、房間碼、訊息定義與欄位驗證（純函式）
 │   ├── game.js         # chess.js 包裝：事件紀錄、合併、仲裁、和棋判定、PGN（純函式）
 │   ├── board.js        # 棋盤繪製、拖放／點擊走子、升變選單
-│   ├── sprite.js       # 長方形資料轉 SVG（描邊規則同 Yarncat）
+│   ├── sprite.js       # 長方形資料轉 SVG：4 鄰描邊、依光源自動上亮暗色
 │   ├── clock.js        # 棋鐘
 │   ├── chat.js         # 聊天、快速表情
 │   └── storage.js      # localStorage／sessionStorage 存取（全部包 try/catch）
@@ -270,20 +282,27 @@
 ├── vendor/
 │   ├── chess.js        # 1.4.0 的 ESM 版，原封不動，不依賴 CDN
 │   ├── chess.js.LICENSE  # BSD-2-Clause
-│   └── peerjs.min.js   # UMD 版，固定版本
+│   ├── peerjs.min.js   # 1.5.5 的 UMD 版，原封不動（index.html 用 <script defer> 載入）
+│   └── peerjs.LICENSE  # MIT
 ├── tools/
 │   ├── serve.mjs       # 本機開發用的靜態伺服器（只聽 127.0.0.1）
 │   └── pieces.html     # 棋子預覽頁
-└── tests/              # node --test：game.js、protocol.js
+└── tests/              # node --test：game.js、protocol.js、session.js、棋子資料
 ```
 
-`net.js` 對外只暴露 `connect(roomCode)`、`send(msg)`、`onMessage(fn)`、`onStatus(fn)`，重連邏輯都包在裡面。
-之後若要從 PeerJS 換成 Trystero，只改這一個檔（但要記得 Trystero 的房間可能進來第三人）。
+連線分兩層，中間用 **link** 接：`{ send(msg), close(waitMs), onMessage(fn), onClose(fn) }`。
+- `net.js` 只管 PeerJS：`hostRoom(code, { onLink, onServer, signal })` 登記房間碼、把每條打通的連線包成 link；`joinRoom(code, { signal })` 連到房主、回傳 link。收到的字串先過 `parseMessage` 才交出去
+- `session.js` 只管協定，不碰 PeerJS 也不碰畫面，所以在 node 裡用假的 link 就能測（`tests/session.test.js`）
+- 重連（里程碑 4）也照這樣分：換 id、重試、逾時放在 `net.js`；HELLO 帶 token、`SYNC` 合併放在 `session.js`
+- 之後若要從 PeerJS 換成 Trystero，只改 `net.js`（但要記得 Trystero 的房間可能進來第三人）
 
 **授權**：根目錄的 `LICENSE`（MIT）涵蓋程式碼；`pieces/` 從 Yarncat 衍生，沿用 PolyForm Noncommercial 1.0.0，另附授權檔。
 
 **貓貓棋子**
 - 畫風沿用 Yarncat：每個棋子是一組 `[x, y, 寬, 高, 顏色]` 長方形。`parts` 先統一描黑邊再填色，拼起來像一整塊輪廓；`details` 不描邊
+- 上色照像素風格指南：外框 `#262530`、只描 4 鄰（角落不補，輪廓比較圓）；每種材質 3～4 階、光從左上來，上緣和左緣用亮色、下緣和右緣用暗色，由 `sprite.js` 自動上；眼睛 1×2 直條、腮紅 `#f096a0`
+- 紙箱和貓抓柱的絨布刻意跟著毛色（不用指南的標準棕色），城堡、主教才分得出是哪一方
+- `tests/pieces.test.js` 自動檢查：每一層的 `parts` 要連成一整塊（4 連通，避免浮空的「斷手」）、輪廓裡沒有 2px 以下的透明小洞、調色盤沒缺色
 - 執行時轉成 SVG（`shape-rendering="crispEdges"`），可以任意縮放，不會糊
 - 白方白貓、黑方黑貓：造型只畫一套，兩方換調色盤
 - 辨識度優先：手機上一格只有約 40px，六種棋子的輪廓要一眼分得出來
@@ -319,6 +338,7 @@
 
 - **規則**：交給 chess.js；只測升變選單、入堡拖放這些 UI 互動，以及和棋判定（要求和棋按鈕、五次重複、75 步、超時遇上子力不足）
 - **純函式**：合併、仲裁、悔棋、和棋判定用 `node --test` 跑單元測試
+- **協定**：`session.js` 用假的連線（訊息照樣經過 JSON 和 `parseMessage`）測開局、互傳棋步、重複和不合法的事件、第三人、版本不符、離開與斷線
 - **同步**：同一台電腦用「一般視窗＋無痕視窗」或兩個不同瀏覽器對下（同一個瀏覽器的分頁共用 localStorage）
 - **網路**：手機用行動網路、電腦用 Wi-Fi，確認跨網路能連（這是最可能需要 TURN 的情境）
 - **斷線**：對局中關掉一方分頁再打開、手機鎖螢幕或切到別的 App 再回來、房主直接斷網（不是正常關分頁），確認都能恢復到同一手
@@ -332,7 +352,12 @@
 ## 13. 開發里程碑
 
 1. **單機棋盤**（已完成）：本地兩人輪流下，規則完整（含和棋判定、要求和棋按鈕）、棋譜列表、貓貓棋子第一版
-2. **連線**：房間碼配對、HELLO 與 token、事件紀錄（`v`／`ply`），能互傳棋步；`MOVE.clock` 這類棋鐘欄位也先定好
+2. **連線**（已完成）：房間碼配對、HELLO 與 token、事件紀錄（`v`／`ply`），能互傳棋步；`MOVE.clock` 這類棋鐘欄位也先定好
+   - 畫面：大廳（建立房間選顏色、輸入房間碼或貼連結、本機對下）、等待對手（房間碼、複製連結、分享）、連線中、錯誤提示（可重試或重新整理）
+   - 對局中可以要求和棋；離開會先確認並視同投降；斷線只顯示「連線中斷」，還不能重連
+   - token 在 GAME_START 產生、雙方都存著；已經有加入者之後，任何新連線都回 `ROOM_FULL`。帶 token 重連在里程碑 4
+   - 事件收到不一致時（`v` 對不上、同一個 `v` 內容不同、不合法）先顯示錯誤，`SYNC` 在里程碑 4
+   - 提前做了：關分頁時主動斷線、監聽 `connectionState`（見第 8 節）
 3. **對局控制**：投降、提和、悔棋、再來一局、聊天與表情、匯出 PGN
 4. **韌性**：localStorage 保存、斷線重連、`SYNC` 合併、長時間斷線處理、Wake Lock
 5. **棋鐘**：時制選單、`FLAG`、斷線暫停

@@ -16,6 +16,8 @@
   --selected: rgba(255, 206, 84, 0.75);
   --hint: rgba(38, 37, 48, 0.26);    /* 可以走的格子 */
   --check: rgba(232, 58, 58, 0.9);
+  --ok: #2e9d62;
+  --danger: #c43c3c;
   --board-size: min(calc(100vw - 32px), calc(100svh - 200px), 640px);
   color-scheme: light dark;
 }
@@ -30,11 +32,14 @@
     --stripe: rgba(255, 255, 255, 0.04);
     --accent: #a596e0;
     --accent-fg: #1c1b22;
+    --ok: #5ccf8f;
+    --danger: #ff8a80;
   }
 }
 
 /* ═══ 版面 ═══ */
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 
 body {
   margin: 0;
@@ -52,6 +57,116 @@ body {
 }
 .top h1 { margin: 0; font-size: 18px; }
 .mode { color: var(--muted); font-size: 13px; }
+.conn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 13px;
+}
+.conn::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+.conn[data-state="lost"]::before { background: var(--danger); }
+
+/* ═══ 大廳、等待、連線中、錯誤 ═══ */
+.screen {
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  gap: 16px;
+  padding: 8px 16px 32px;
+}
+.hero { display: flex; gap: 2px; margin-top: 4px; }
+.hero .piece { width: 64px; height: 64px; }
+.hero .mirror { transform: scaleX(-1); }   /* 兩隻騎士面對面 */
+.lead { max-width: 36em; margin: -8px 0 0; color: var(--muted); text-align: center; }
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 16px;
+  width: min(100%, 960px);
+}
+.card {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+}
+.card.wide { width: min(100%, 540px); }
+.card h2 { margin: 0; font-size: 18px; outline: none; }
+.card p { margin: 0; color: var(--muted); }
+.card > .btn { justify-self: start; min-width: 120px; }
+
+/* 三選一的顏色按鈕 */
+.seg { display: flex; min-width: 0; margin: 0; padding: 0; border: 0; }
+.seg legend { margin-bottom: 6px; padding: 0; color: var(--muted); font-size: 13px; font-weight: 600; }
+.seg label { position: relative; flex: 1; }
+.seg input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+.seg span {
+  display: block;
+  padding: 8px 0;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  text-align: center;
+}
+.seg label:first-of-type span { border-radius: 10px 0 0 10px; }
+.seg label:last-of-type span { border-radius: 0 10px 10px 0; }
+.seg label + label span { border-left: 0; }
+.seg input:checked + span { border-color: var(--accent); background: var(--accent); color: var(--accent-fg); font-weight: 600; }
+.seg input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.field {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+}
+.field:focus-visible { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: 1px; }
+.field.code { font: 600 20px/1 ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace; letter-spacing: 0.15em; text-transform: uppercase; }
+.field.code::placeholder { font: 15px/1 system-ui, sans-serif; letter-spacing: normal; text-transform: none; }
+.field[aria-invalid="true"] { border-color: var(--danger); }
+.card .field-error { color: var(--danger); font-size: 14px; }
+
+.card .room-code {
+  margin: 4px 0;
+  color: var(--fg);
+  font: 700 clamp(32px, 11vw, 44px)/1.1 ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace;
+  letter-spacing: 0.12em;
+  text-align: center;
+  white-space: pre;
+}
+.link-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.link-row .field { flex: 1 1 220px; font-size: 14px; }
+
+/* 等待中：前面一個慢慢閃的點 */
+.waiting::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: 1px;
+  animation: pulse 1.4s ease-in-out infinite;
+}
+@keyframes pulse { 50% { opacity: 0.25; } }
+@media (prefers-reduced-motion: reduce) {
+  .waiting::before { animation: none; }
+}
 
 .layout {
   display: grid;
@@ -226,10 +341,11 @@ body {
 }
 .status { margin: 0; font-size: 17px; font-weight: 700; }
 .status.over { color: var(--accent); }
+.status.bad { color: var(--danger); }
+.note { margin: -6px 0 0; color: var(--muted); }
 .panel-title { margin: 0; color: var(--muted); font-size: 13px; font-weight: 600; }
 
 .actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.actions[hidden] { display: none; }
 
 .btn, .promo-cancel {
   min-height: 40px;

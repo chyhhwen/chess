@@ -7,14 +7,92 @@
 <meta name="description" content="兩個瀏覽器直連對下的西洋棋，棋子是像素貓。">
 <title>P2P 西洋棋</title>
 <link rel="stylesheet" href="css/style.css">
+<script defer src="vendor/peerjs.min.js"></script>
 <script type="module" src="js/main.js"></script>
 </head>
 <body>
 <header class="top">
   <h1>P2P 西洋棋</h1>
-  <span class="mode">本機對下</span>
+  <span class="mode" id="mode"></span>
+  <span class="conn" id="conn" hidden></span>
 </header>
-<main class="layout">
+
+<main class="screen" id="lobby" hidden>
+  <div class="hero" aria-hidden="true">
+    <svg class="piece"><use href="#cat-wn"></use></svg>
+    <svg class="piece"><use href="#cat-wk"></use></svg>
+    <svg class="piece"><use href="#cat-bq"></use></svg>
+    <svg class="piece mirror"><use href="#cat-bn"></use></svg>
+  </div>
+  <p class="lead">兩個瀏覽器直接連線對下，不用註冊帳號。</p>
+  <div class="cards">
+    <section class="card" aria-labelledby="create-title">
+      <h2 id="create-title">建立房間</h2>
+      <p>開一個房間，把邀請連結傳給朋友。</p>
+      <fieldset class="seg">
+        <legend>你執</legend>
+        <label><input type="radio" name="color" value="random" checked><span>隨機</span></label>
+        <label><input type="radio" name="color" value="w"><span>白方</span></label>
+        <label><input type="radio" name="color" value="b"><span>黑方</span></label>
+      </fieldset>
+      <button type="button" class="btn primary" id="create">建立房間</button>
+    </section>
+    <form class="card" id="join-form" aria-labelledby="join-title" novalidate>
+      <h2 id="join-title">加入房間</h2>
+      <p>輸入朋友給的房間碼，或直接貼上邀請連結。</p>
+      <label class="sr-only" for="join-code">房間碼</label>
+      <input class="field code" id="join-code" placeholder="例如 K7M2QX" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="go" aria-describedby="join-error">
+      <p class="field-error" id="join-error" hidden></p>
+      <button type="submit" class="btn primary">加入</button>
+    </form>
+    <section class="card" aria-labelledby="local-title">
+      <h2 id="local-title">本機對下</h2>
+      <p>同一台裝置，兩個人輪流下。</p>
+      <button type="button" class="btn" id="local">開始</button>
+    </section>
+  </div>
+</main>
+
+<main class="screen" id="waiting" hidden>
+  <section class="card wide" aria-labelledby="waiting-title">
+    <h2 id="waiting-title" tabindex="-1">房間建立好了</h2>
+    <p>把邀請連結傳給朋友，對方打開就會自動加入。也可以直接告訴對方房間碼。</p>
+    <p class="room-code" id="room-code"></p>
+    <div class="link-row">
+      <input class="field" id="invite-link" readonly aria-label="邀請連結">
+      <button type="button" class="btn primary" id="copy">複製連結</button>
+      <button type="button" class="btn" id="share" hidden>分享</button>
+    </div>
+    <p class="hint waiting" id="waiting-status" aria-live="polite">等待對手加入…</p>
+    <div class="actions">
+      <button type="button" class="btn" id="cancel-wait">取消</button>
+    </div>
+  </section>
+</main>
+
+<main class="screen" id="connecting" hidden>
+  <section class="card wide" aria-labelledby="connecting-title">
+    <h2 id="connecting-title" tabindex="-1">連線中</h2>
+    <p class="hint waiting" id="connecting-detail" aria-live="polite"></p>
+    <div class="actions">
+      <button type="button" class="btn" id="cancel-connect">取消</button>
+    </div>
+  </section>
+</main>
+
+<main class="screen" id="error" hidden>
+  <section class="card wide" aria-labelledby="error-title">
+    <h2 id="error-title" tabindex="-1"></h2>
+    <p id="error-detail"></p>
+    <div class="actions">
+      <button type="button" class="btn primary" id="reload" hidden>重新整理</button>
+      <button type="button" class="btn primary" id="retry" hidden>再試一次</button>
+      <button type="button" class="btn" id="to-lobby">回大廳</button>
+    </div>
+  </section>
+</main>
+
+<main class="layout" id="game" hidden>
   <section class="board-area" aria-label="對局">
     <div class="player" id="player-top"></div>
     <div id="board"></div>
@@ -22,6 +100,7 @@
   </section>
   <aside class="panel">
     <p class="status" id="status" aria-live="polite"></p>
+    <p class="note" id="note" hidden></p>
     <div class="actions" id="claim-row" hidden>
       <button type="button" class="btn primary" id="claim"></button>
     </div>
@@ -30,6 +109,7 @@
     <div class="actions">
       <button type="button" class="btn" id="flip">翻轉棋盤</button>
       <button type="button" class="btn" id="new">新局</button>
+      <button type="button" class="btn" id="leave">離開</button>
     </div>
   </aside>
 </main>
