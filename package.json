@@ -1,0 +1,10 @@
+{
+  "name": "p2p-chess",
+  "private": true,
+  "description": "部署在 GitHub Pages 的雙人 P2P 西洋棋",
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "serve": "node tools/serve.mjs"
+  }
+}

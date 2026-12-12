@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="description" content="兩個瀏覽器直連對下的西洋棋，棋子是像素貓。">
+<title>P2P 西洋棋</title>
+<link rel="stylesheet" href="css/style.css">
+<script type="module" src="js/main.js"></script>
+</head>
+<body>
+<header class="top">
+  <h1>P2P 西洋棋</h1>
+  <span class="mode">本機對下</span>
+</header>
+<main class="layout">
+  <section class="board-area" aria-label="對局">
+    <div class="player" id="player-top"></div>
+    <div id="board"></div>
+    <div class="player" id="player-bottom"></div>
+  </section>
+  <aside class="panel">
+    <p class="status" id="status" aria-live="polite"></p>
+    <div class="actions" id="claim-row" hidden>
+      <button type="button" class="btn primary" id="claim"></button>
+    </div>
+    <h2 class="panel-title">棋譜</h2>
+    <ol class="moves" id="moves"></ol>
+    <div class="actions">
+      <button type="button" class="btn" id="flip">翻轉棋盤</button>
+      <button type="button" class="btn" id="new">新局</button>
+    </div>
+  </aside>
+</main>
+<noscript><p class="noscript">這個網頁需要 JavaScript 才能下棋。</p></noscript>
+</body>
+</html>

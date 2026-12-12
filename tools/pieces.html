@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>貓貓棋子預覽</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { --light: #efe4d0; --dark: #a596c4; }
+  body { margin: 16px; background: #fbf8f2; color: #262530; font: 14px/1.5 system-ui, sans-serif; }
+  h2 { font-size: 15px; margin: 18px 0 6px; }
+  .row { display: flex; flex-wrap: wrap; }
+  .sq { display: grid; place-items: center; }
+  .sq:nth-child(odd) { background: var(--light); }
+  .sq:nth-child(even) { background: var(--dark); }
+  .big .sq { width: 132px; height: 132px; }
+  .small .sq, .board .sq { width: 44px; height: 44px; }
+  .sq svg { width: 100%; height: 100%; shape-rendering: crispEdges; }
+  .board { display: grid; grid-template-columns: repeat(8, 44px); width: max-content; }
+  .board .sq.l { background: var(--light); }
+  .board .sq.d { background: var(--dark); }
+</style>
+</head>
+<body>
+<h2>大圖（白方、黑方；淺格、深格交錯）</h2>
+<div class="row big" id="big-w"></div>
+<div class="row big" id="big-b"></div>
+<h2>手機大小（一格 44px）</h2>
+<div class="row small" id="small"></div>
+<h2>開局</h2>
+<div class="board" id="board"></div>
+<script type="module">
+  import { PIECES, PALETTES } from '../pieces/cats.js';
+  import { symbolSheet } from '../js/sprite.js';
+
+  document.body.insertAdjacentHTML('afterbegin', symbolSheet(PIECES, PALETTES, { prefix: 'cat' }));
+  const use = id => `<svg><use href="#cat-${id}"></use></svg>`;
+  const order = ['k', 'q', 'r', 'b', 'n', 'p'];
+  for (const c of ['w', 'b']) {
+    document.getElementById(`big-${c}`).innerHTML =
+      order.map(k => `<div class="sq">${use(c + k)}</div>`).join('');
+  }
+  document.getElementById('small').innerHTML =
+    ['w', 'b'].flatMap(c => order.map(k => `<div class="sq">${use(c + k)}</div>`)).join('');
+  const back = ['r', 'n', 'b', 'q', 'k', 'b', 'n', 'r'];
+  let html = '';
+  for (let rank = 8; rank >= 1; rank--) {
+    for (let file = 0; file < 8; file++) {
+      const light = (rank + file) % 2 === 1;
+      let id = '';
+      if (rank === 8) id = 'b' + back[file];
+      if (rank === 7) id = 'bp';
+      if (rank === 2) id = 'wp';
+      if (rank === 1) id = 'w' + back[file];
+      html += `<div class="sq ${light ? 'l' : 'd'}">${id ? use(id) : ''}</div>`;
+    }
+  }
+  document.getElementById('board').innerHTML = html;
+</script>
+</body>
+</html>
