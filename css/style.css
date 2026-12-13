@@ -401,6 +401,12 @@ a.btn { display: inline-flex; align-items: center; text-decoration: none; }
 .request.incoming p { font-weight: 600; }
 .request.pending p, .request.notice p { color: var(--muted); }
 
+/* 大廳：還沒下完的棋 */
+.resume { border-color: var(--accent); }
+.resume-list { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.resume-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.resume-list .info { color: var(--fg); }
+
 .moves {
   max-height: 300px;
   margin: 0;

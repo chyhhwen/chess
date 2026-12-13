@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Game, START_FEN, halfmoveClock } from '../js/game.js';
+import { Game, START_FEN, halfmoveClock, mergeLogs, sameEvent, sameLog } from '../js/game.js';
 
 const play = (g, ...ucis) => {
   for (const u of ucis) assert.ok(g.move(u), `走不了 ${u}`);
@@ -256,4 +256,63 @@ test('PGN：不是從標準開局開始的話，附上 SetUp、FEN，黑方先�
   const pgn = g.pgn();
   assert.match(pgn, /\[SetUp "1"\]\n\[FEN "8\/8\/8\/8\/8\/2k5\/8\/K6R b - - 0 40"\]/);
   assert.match(pgn, /\n\n40\.\.\. Kb3 \*\n$/);
+});
+
+test('對手斷線太久：宣告勝利或和棋結束，也能重播', () => {
+  const g = new Game();
+  play(g, 'e2e4');
+  assert.deepEqual(g.abandon('b', 'win'), { type: 'ABANDON', ply: 1, outcome: 'win', by: 'b' });
+  assert.deepEqual(g.result, { winner: 'b', reason: 'abandon' });
+  assert.equal(g.move('e7e5'), null, '結束了');
+  assert.match(g.pgn(), /\n\n1\. e4 0-1\n$/);
+
+  const d = new Game();
+  assert.ok(d.abandon('w', 'draw'));
+  assert.deepEqual(d.result, { winner: null, reason: 'abandon' });
+  assert.deepEqual(new Game({ events: g.events }).result, g.result);
+  for (const bad of [
+    { type: 'ABANDON', ply: 0, outcome: 'lose', by: 'w' },
+    { type: 'ABANDON', ply: 1, outcome: 'win', by: 'w' },
+    { type: 'ABANDON', ply: 0, outcome: 'win', by: 'x' },
+  ]) assert.equal(new Game().apply(bad), false, JSON.stringify(bad));
+});
+
+const ev = (type, ply, by, extra = {}) => ({ type, ply, by, ...extra });
+const mv = (ply, uci) => ev('MOVE', ply, ply % 2 ? 'w' : 'b', { uci, clock: null });
+
+test('比較事件：缺的欄位當作 null，順序不同也算一樣', () => {
+  assert.ok(sameEvent(mv(1, 'e2e4'), { by: 'w', uci: 'e2e4', ply: 1, type: 'MOVE' }));
+  assert.ok(!sameEvent(mv(1, 'e2e4'), mv(1, 'd2d4')));
+  assert.ok(!sameEvent(mv(1, 'e2e4'), null));
+  assert.ok(sameLog([mv(1, 'e2e4')], [mv(1, 'e2e4')]));
+  assert.ok(!sameLog([mv(1, 'e2e4')], [mv(1, 'e2e4'), mv(2, 'e7e5')]));
+});
+
+test('合併紀錄：一份是另一份的開頭，採用比較長的那份', () => {
+  const short = [mv(1, 'e2e4')];
+  const long = [mv(1, 'e2e4'), mv(2, 'e7e5')];
+  assert.deepEqual(mergeLogs(short, long), long);
+  assert.deepEqual(mergeLogs(long, short), long);
+  assert.deepEqual(mergeLogs([], long), long);
+  assert.deepEqual(mergeLogs(long, long), long);
+  assert.notEqual(mergeLogs(long, short), long, '回傳新的陣列');
+});
+
+test('合併紀錄：分岔時 ply 小的優先，一樣就以房主的為準', () => {
+  const base = [mv(1, 'e2e4'), mv(2, 'e7e5')];
+  // 我投降（ply 2）的同時對方走了一步（ply 3）→ 投降優先
+  const resign = [...base, ev('RESIGN', 2, 'b')];
+  const move = [...base, mv(3, 'g1f3')];
+  assert.deepEqual(mergeLogs(move, resign), resign, '加入者的投降 ply 比較小');
+  assert.deepEqual(mergeLogs(resign, move), resign, '房主的投降 ply 比較小');
+  // 同意悔棋（退回 ply 1）對上走子（ply 3）→ 悔棋優先
+  const undo = [...base, ev('ACCEPT_UNDO', 1, 'w')];
+  assert.deepEqual(mergeLogs(move, undo), undo);
+  // 雙方同時投降（ply 一樣）→ 房主的
+  const hostResign = [...base, ev('RESIGN', 2, 'w')];
+  assert.deepEqual(mergeLogs(hostResign, resign), hostResign);
+  assert.deepEqual(mergeLogs(resign, hostResign), resign, '這時候 resign 是房主的');
+  // 勝出那方的整份紀錄：輸的一方分岔之後的事件全部作廢
+  const longer = [...move, mv(4, 'b8c6'), mv(5, 'f1c4')];
+  assert.deepEqual(mergeLogs(longer, resign), resign);
 });

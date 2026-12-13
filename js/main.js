@@ -1,5 +1,9 @@
 // 進入點：大廳、等待對手、連線中、錯誤提示、對局（畫面流程見架構文件第 11 節）。
-// 本機對下直接用 Game；線上對局用 Session（協定）＋ net.js（PeerJS）；聊天的畫面在 chat.js。
+// 本機對下直接用 Game；線上對局用 Session（協定）＋ net.js（PeerJS）＋ storage.js（存檔）；聊天的畫面在 chat.js。
+//
+// 斷線重連（第 8 節）：線上對局開局後每次棋局有變就存檔，這個分頁是哪一盤記在 sessionStorage。
+// 重新整理後自動接回（存檔超過 24 小時改在大廳問）；連線斷了由加入者一直重連，房主等著。
+// 同一盤棋只能在一個分頁開著（Web Locks），不然兩個分頁會互相把對方擠掉。
 import { Game, opposite } from './game.js';
 import { Board, SIDE_NAMES } from './board.js';
 import { symbolSheet, standaloneSvg, iconSheet } from './sprite.js';
@@ -7,8 +11,12 @@ import { PIECES, PALETTES } from '../pieces/cats.js';
 import { EMOTES, EMOTE_PALETTES, EMOTE_BOX } from '../pieces/emotes.js';
 import { ChatView } from './chat.js';
 import { newRoomCode, parseRoomCode, hostPeerId } from './protocol.js';
-import { Session, GRACE_MS } from './session.js';
-import { hostRoom, joinRoom } from './net.js';
+import { Session, GRACE_MS, ABANDON_MS } from './session.js';
+import { hostRoom, joinRoom, keepTrying } from './net.js';
+import { saveGame, loadGame, removeGame, listGames, getTab, setTab, clearTab, AUTO_RESUME_MS } from './storage.js';
+
+/** 加入者重連時，每次嘗試最多等多久（第 8 節） */
+const REJOIN_TIMEOUT = 10000;
 
 /** 本機對下的結果（用白方、黑方稱呼） */
 const RESULT_TEXT = {
@@ -21,11 +29,13 @@ const RESULT_TEXT = {
   threefold: () => '同一局面出現三次，要求和棋成立',
   fifty: () => '連續 50 回合沒有吃子或動兵，要求和棋成立',
   agreement: () => '雙方同意和棋',
+  abandon: () => '斷線太久，以和棋結束',
 };
 /** 線上對局分出勝負時改用「你」「對手」稱呼：[自己贏, 自己輸]；和棋跟本機一樣 */
 const ONLINE_RESULT = {
   checkmate: ['將死對手，你贏了', '你被將死了，對手贏了'],
   resign: ['對手投降，你贏了', '你投降了，對手贏了'],
+  abandon: ['對手斷線太久，你宣告勝利', '你斷線太久，對手宣告勝利'],
 };
 const CLAIM_TEXT = { threefold: '三次重複局面', fifty: '50 回合規則' };
 /** Session.notice → 提示文字 */
@@ -33,6 +43,8 @@ const NOTICES = {
   'draw-declined': '對手拒絕了和棋。',
   'undo-declined': '對手拒絕了悔棋。',
   'undo-accepted': '對手同意悔棋，輪到你重走。',
+  reconnected: '重新連上了。',
+  resynced: '棋局已經跟對手重新同步，盤面有變動，請再看一下。',
 };
 
 /** 錯誤代碼（net.js 的 NetError、Session.error）→ [標題, 說明, 按鈕] */
@@ -49,6 +61,13 @@ const ERRORS = {
   closed: ['連線中斷', '還沒開局，連線就斷了。', 'retry'],
   desync: ['棋局不一致', '雙方的棋局對不起來，這一局沒辦法繼續。'],
   protocol: ['收到不正確的資料', '對方送來的資料有問題，這一局沒辦法繼續。'],
+  gone: ['找不到這盤棋', '房主那邊已經沒有這盤棋了，可能已經離開房間。'],
+  busy: ['這盤棋在別的分頁開著', '同一盤棋只能在一個分頁下。請切換到那個分頁，或先在那邊離開。', 'retry'],
+};
+/** 對局中版本不同（網站剛更新，有一方重新整理過）：存檔留著，重新整理之後還能接回這盤棋。[標題, 說明, 側欄的提示] */
+const VERSION_ERRORS = {
+  'old-version': ['請重新整理', '你的網頁版本比對手舊。', '重新整理之後，就會接回這盤棋。'],
+  'peer-old-version': ['房主的網頁版本比較舊', '請房主先重新整理網頁。', '房主重新整理之後，你再重新整理，就會接回這盤棋。'],
 };
 
 const $ = sel => document.querySelector(sel);
@@ -69,6 +88,15 @@ let gameDate = new Date();  // 這一局開始的時間（PGN 的 Date、下載�
 let pgnFile = '';           // 匯出對話框裡那份 PGN 的檔名（對話框開著時對手同意再來一局，也還是舊的那局）
 let boardKey = '';          // 棋盤上次畫的狀態：沒變就不重畫（聊天、請求也會觸發 render，重畫會關掉升變選單）
 let requestsKey = '';
+let rejoin = null;          // 進行中的重試（keepTrying）：加入者重連房主、房主重新登記房間碼
+let rejoinTries = 0;        // 已經失敗幾次（顯示用）
+let hosting = 'ready';      // 房主：'claiming' 正在拿回房間碼（重新整理之後）、'ready' 登記好了
+let savedJson = '';         // 上次存檔的內容：沒變就不重存
+let lock = null;            // 這個分頁佔住的那盤棋：{ name, release }
+let abandonTimer = null;    // 斷線滿 2 分鐘時重畫，顯示「宣告勝利」
+let wakeLock = null;        // 螢幕喚醒鎖（WakeLockSentinel）
+let wakeBusy = false;       // 正在申請
+let wakeDenied = false;     // 瀏覽器不給：回到前景之前不再申請
 
 document.body.insertAdjacentHTML('afterbegin', symbolSheet(PIECES, PALETTES, { prefix: 'cat' }));
 document.body.insertAdjacentHTML('afterbegin', iconSheet(EMOTES, EMOTE_PALETTES, { prefix: 'emote', box: EMOTE_BOX }));
@@ -114,6 +142,21 @@ $('#join-code').addEventListener('input', () => {
   $('#join-error').hidden = true;
   $('#join-code').removeAttribute('aria-invalid');
 });
+$('#resume-list').addEventListener('click', e => {
+  const button = e.target.closest('[data-act]');
+  if (!button) return;
+  const [code, role] = button.dataset.save.split(':');
+  const save = loadGame(code, role);
+  if (button.dataset.act === 'resume') {
+    if (save) resume(save);
+    else renderLobby();
+  } else if (confirm('放棄這盤棋？之後就不能再接著下了，對手那邊可以宣告勝利。')) {
+    removeGame(code, role);
+    renderLobby();
+  }
+});
+// 別的分頁存檔、離開了：大廳的清單跟著更新
+addEventListener('storage', () => { if (screen === 'lobby') renderLobby(); });
 
 /* ─── 等待、連線中、錯誤 ─── */
 
@@ -177,6 +220,10 @@ $('#requests').addEventListener('click', e => {
   else if (act === 'decline-draw') session.declineDraw();
   else if (act === 'accept-undo') session.acceptUndo();
   else if (act === 'decline-undo') session.declineUndo();
+  else if (act === 'abandon-win' && confirm('宣告勝利？對手之後連回來會看到你贏了。')) session.abandon('win');
+  else if (act === 'abandon-draw' && confirm('以和棋結束這盤棋？')) session.abandon('draw');
+  else if (act === 'reconnect') rejoin?.retryNow();
+  else if (act === 'reload') location.reload();
   render();
 });
 $('#flip').addEventListener('click', () => {
@@ -226,27 +273,47 @@ $('#leave').addEventListener('click', () => {
     if (localGame.v > 0 && !localGame.over && !confirm('放棄這一盤，回大廳？')) return;
   } else if (inProgress() && !confirm('對局還沒結束，離開就算投降。確定要離開嗎？')) {
     return;
+  } else if (session?.status === 'disconnected' && !session.game?.over
+    && !confirm('連線中斷了。現在離開，這盤棋就不能再接著下（對手可以宣告勝利）。確定要離開嗎？')) {
+    return;
   }
   toLobby();
 });
 
-// 對局中重新整理或關掉分頁會斷線（重連在里程碑 4），先讓瀏覽器問一下。
-// 沒操作過的網頁瀏覽器不准問（還會在主控台報錯），就不問了
-addEventListener('beforeunload', e => {
-  if (!inProgress() || navigator.userActivation?.hasBeenActive === false) return;
-  e.preventDefault();
-  e.returnValue = true;
-});
+// 重新整理、關掉分頁不用先問：存檔會接回去（第 8 節）
 
 // 已經開著網頁時又點了另一個邀請連結
 addEventListener('hashchange', () => {
   const code = parseRoomCode(location.hash);
-  if (code && (screen === 'lobby' || screen === 'error')) join(code);
+  if (code && (screen === 'lobby' || screen === 'error')) openInvite(code);
 });
 
-const startCode = parseRoomCode(location.hash);
-if (startCode) join(startCode);
-else toLobby();
+// 回到前景、網路恢復：馬上重試，不等退避（連線本身的檢查在 net.js）
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') {
+    wakeDenied = false;
+    rejoin?.retryNow();
+  }
+  updateWakeLock();
+});
+addEventListener('online', () => rejoin?.retryNow());
+// 從瀏覽器的上一頁快取回來：PeerJS 在離開時關掉了，重新載入讓存檔接回去
+addEventListener('pageshow', e => { if (e.persisted && mode === 'online') location.reload(); });
+
+start();
+
+/**
+ * 打開網頁：這個分頁剛才在下的棋就接回去；網址帶房間碼就加入那個房間（有存檔就接回）。
+ * 存檔超過 24 小時不自動接回，改在大廳問要不要繼續
+ */
+function start() {
+  const tab = getTab();
+  const code = parseRoomCode(location.hash);
+  const save = tab && (!code || code === tab.code) ? loadGame(tab.code, tab.role) : code ? loadGame(code, 'guest') : null;
+  if (save && Date.now() - save.savedAt < AUTO_RESUME_MS) return resume(save);
+  if (code && !save) return join(code);
+  toLobby();
+}
 
 /* ─── 流程 ─── */
 
@@ -254,6 +321,7 @@ function show(name, focus) {
   screen = name;
   for (const id of SCREENS) $(`#${id}`).hidden = id !== name;
   renderHeader();
+  updateWakeLock();
   focus?.focus();
 }
 
@@ -264,14 +332,20 @@ function newFlow() {
   return flow.signal;
 }
 
-/** 收掉線上對局。對局還沒結束時 Session.leave() 會先投降；等連線關好再釋放 PeerJS */
+/** 收掉線上對局（離開房間）。對局還沒結束時 Session.leave() 會先投降；等連線關好再釋放 PeerJS */
 function closeOnline() {
   const s = session;
   const n = net;
   session = null;
   net = null;
   shownGameId = null;
+  rejoin = null;      // 重試迴圈由 newFlow() 中止
+  hosting = 'ready';
+  savedJson = '';
   chat.reset();
+  if (s && roomCode) removeGame(roomCode, s.role);
+  clearTab();
+  dropLock();
   if (s) s.leave().then(() => n?.close());
   else n?.close();
 }
@@ -291,6 +365,7 @@ function toLobby() {
   roomCode = null;
   setHash(null);
   show('lobby');
+  renderLobby();
 }
 
 function startLocal() {
@@ -358,14 +433,232 @@ async function join(code) {
   }
 }
 
+/** 打開邀請連結：有這個房間的存檔就帶著 token 接回去，不然就是新加入 */
+function openInvite(code) {
+  const save = loadGame(code, 'guest');
+  if (save) resume(save);
+  else join(code);
+}
+
+/** 接回存檔的那盤棋（重新整理、從大廳繼續、重開邀請連結）：先顯示棋盤，在背景重新連線 */
+async function resume(save) {
+  const signal = newFlow();
+  closeOnline();
+  mode = 'online';
+  roomCode = save.roomCode;
+  retry = () => {
+    const fresh = loadGame(save.roomCode, save.role);
+    if (fresh) resume(fresh);
+    else toLobby();
+  };
+  if (save.role === 'guest') setHash(save.roomCode);
+  // 重新整理時，舊的網頁可能還沒放掉鎖，等一下下
+  const slow = setTimeout(() => showConnecting(`接回房間 ${save.roomCode}`, '這盤棋好像在別的分頁開著，稍等一下…'), 300);
+  const locked = await holdLock(save.roomCode, save.role, 3000);
+  clearTimeout(slow);
+  if (signal.aborted) return;
+  if (!locked) return showError('busy');
+  let s;
+  try {
+    s = new Session({
+      role: save.role, peerId: save.role === 'host' ? hostPeerId(save.roomCode) : 'guest', restore: save, onChange: changed,
+    });
+  } catch {
+    removeGame(save.roomCode, save.role);   // 存檔壞了
+    dropLock();
+    return toLobby();
+  }
+  session = s;
+  savedJson = '';
+  changed(s);   // 顯示棋盤
+  if (save.role === 'host') rehost(s, signal);
+  else startRejoin(s);
+}
+
+/** 房主（重新整理之後）：重新登記房間碼，登記好就等加入者連回來 */
+function rehost(s, signal) {
+  hosting = 'claiming';
+  rejoinTries = 0;
+  rejoin = keepTrying(sig => hostRoom(roomCode, { onLink: link => s.attach(link), signal: sig }), {
+    signal,
+    onWait: ({ tries }) => { rejoinTries = tries; render(); },
+  });
+  rejoin.promise.then(room => {
+    if (s !== session) return room.close();
+    rejoin = null;
+    net = room;
+    hosting = 'ready';
+    render();
+  }, err => {
+    if (s !== session || err.code === 'aborted') return;
+    rejoin = null;
+    fail(err);
+  });
+}
+
+/** 加入者：連線斷了（或剛從存檔恢復），一直重連房主直到連上 */
+function startRejoin(s) {
+  if (rejoin || s !== session) return;
+  net?.close();   // 舊的 Peer
+  net = null;
+  rejoinTries = 0;
+  const signal = flow.signal;
+  rejoin = keepTrying(sig => joinRoom(roomCode, { signal: sig, timeout: REJOIN_TIMEOUT }), {
+    signal,
+    onWait: ({ tries }) => { rejoinTries = tries; render(); },
+  });
+  rejoin.promise.then(joined => {
+    if (s !== session || signal.aborted) {
+      joined.link.close();
+      joined.close();
+      return;
+    }
+    rejoin = null;
+    net = joined;
+    s.attach(joined.link, joined.peerId);
+  }, err => {
+    if (s !== session || err.code === 'aborted') return;
+    rejoin = null;
+    fail(err);
+  });
+}
+
 function fail(err) {
   if (!err?.code) console.error(err);   // 不是預期中的錯誤（程式出錯）
   showError(err?.code ?? 'server');
 }
 
+/* ─── 存檔、分頁鎖 ─── */
+
+/** 線上對局的存檔：開局之後棋局有變就存；離開、對手離開、出錯就刪掉（版本不同除外，重新整理之後還能接回） */
+function persist(s) {
+  if (!roomCode) return;
+  if (s.status === 'left' || (s.status === 'error' && !VERSION_ERRORS[s.error])) {
+    removeGame(roomCode, s.role);
+    clearTab();
+    savedJson = '';
+    return;
+  }
+  const snap = s.snapshot();
+  if (!snap || s.status === 'closed') return;
+  const json = JSON.stringify(snap);
+  if (json === savedJson) return;
+  if (!savedJson) {
+    setTab(roomCode, s.role);
+    holdLock(roomCode, s.role);
+  }
+  savedJson = json;
+  saveGame({ ...snap, roomCode });
+}
+
+/** 分頁鎖的名稱（跟存檔的 key 一樣）。用函式宣告：start() 在模組載入時就會用到 */
+function lockName(code, role) {
+  return `p2pchess:${code}:${role}`;
+}
+
+/**
+ * 佔住這盤棋，直到 dropLock()。同一盤棋在兩個分頁開著，加入者會一直把對方擠掉，所以要鎖。
+ * wait > 0：別的分頁佔著時最多等多久。拿到（或瀏覽器不支援 Web Locks）回傳 true
+ */
+async function holdLock(code, role, wait = 0) {
+  const name = lockName(code, role);
+  if (lock?.name === name) return true;
+  dropLock();
+  if (!navigator.locks) return true;
+  const mine = { name, release: null };
+  lock = mine;
+  const options = wait > 0 ? { signal: AbortSignal.timeout(wait) } : { ifAvailable: true };
+  const ok = await new Promise(resolve => {
+    navigator.locks.request(name, options, granted => {
+      if (!granted || lock !== mine) return resolve(false);   // 別人佔著，或等的時候已經不要了
+      resolve(true);
+      return new Promise(release => { mine.release = release; });
+    }).catch(() => resolve(false));   // 等太久
+  });
+  if (!ok && lock === mine) lock = null;
+  return ok;
+}
+
+function dropLock() {
+  lock?.release?.();
+  lock = null;
+}
+
+/** 大廳：列出還沒下完、也沒在別的分頁開著的棋 */
+async function renderLobby() {
+  const held = new Set((await navigator.locks?.query?.().catch(() => null))?.held?.map(l => l.name) ?? []);
+  if (screen !== 'lobby') return;
+  const items = [];
+  for (const save of listGames()) {
+    if (held.has(lockName(save.roomCode, save.role))) continue;
+    let game;
+    try {
+      game = new Game({ events: save.events });
+    } catch {
+      removeGame(save.roomCode, save.role);
+      continue;
+    }
+    if (game.over) continue;
+    const li = document.createElement('li');
+    const info = document.createElement('span');
+    info.className = 'info';
+    info.textContent = `房間 ${save.roomCode}・你執${SIDE_NAMES[save.myColor]}・第 ${Math.floor(game.ply / 2) + 1} 回合・${timeAgo(save.savedAt)}`;
+    const actions = document.createElement('div');
+    actions.className = 'actions';
+    for (const [label, act, primary] of [['繼續', 'resume', true], ['放棄', 'discard', false]]) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = primary ? 'btn primary' : 'btn';
+      b.dataset.act = act;
+      b.dataset.save = `${save.roomCode}:${save.role}`;
+      b.textContent = label;
+      actions.append(b);
+    }
+    li.append(info, actions);
+    items.push(li);
+  }
+  $('#resume').hidden = !items.length;
+  $('#resume-list').replaceChildren(...items);
+}
+
+function timeAgo(t) {
+  const min = Math.floor((Date.now() - t) / 60000);
+  if (min < 1) return '剛剛';
+  if (min < 60) return `${min} 分鐘前`;
+  if (min < 24 * 60) return `${Math.floor(min / 60)} 小時前`;
+  return `${Math.floor(min / (24 * 60))} 天前`;
+}
+
+/* ─── 螢幕喚醒鎖 ─── */
+
+/** 對局中（連線中斷等著重連也算）、網頁在前景時，不讓螢幕自動關掉（第 8 節）。切到背景時瀏覽器會自動放掉 */
+function updateWakeLock() {
+  const g = currentGame();
+  const active = !!g && !g.over && (mode === 'local' || session?.status === 'playing' || session?.status === 'disconnected');
+  const want = active && document.visibilityState === 'visible';
+  if (want && !wakeLock && !wakeBusy && !wakeDenied && navigator.wakeLock) {
+    wakeBusy = true;
+    navigator.wakeLock.request('screen').then(sentinel => {
+      wakeBusy = false;
+      wakeLock = sentinel;
+      sentinel.addEventListener('release', () => { if (wakeLock === sentinel) wakeLock = null; });
+      updateWakeLock();   // 申請的時候狀態可能變了
+    }, () => {
+      wakeBusy = false;
+      wakeDenied = true;
+    });
+  } else if (!want && wakeLock) {
+    const sentinel = wakeLock;
+    wakeLock = null;
+    sentinel.release().catch(() => {});
+  }
+}
+
 /** Session 狀態有變 */
 function changed(s) {
   if (s !== session) return;   // 已經離開的舊連線
+  persist(s);
+  if (s.role === 'guest' && s.status === 'disconnected' && !s.linked) startRejoin(s);
   if (s.status === 'error') {
     dropNet(GRACE_MS);
     if (!(screen === 'game' && s.game)) {   // 還沒開局：換到錯誤畫面。對局中：留著棋盤，在側欄顯示
@@ -460,6 +753,11 @@ function render() {
   $('#chat').hidden = !online;
   if (online) chat.update(session, bubbleFor);
   else chat.clearBubbles();
+  // 斷線滿 2 分鐘時重畫一次，顯示「宣告勝利」
+  clearTimeout(abandonTimer);
+  const wait = online ? session.abandonIn : null;
+  if (wait > 0) abandonTimer = setTimeout(render, wait + 50);
+  updateWakeLock();
 }
 
 /** 那個顏色的棋手名牌裡的對話泡泡 */
@@ -474,7 +772,8 @@ function renderHeader() {
   conn.hidden = !s;
   if (!s) return;
   conn.dataset.state = s.status === 'playing' ? 'ok' : 'lost';
-  conn.textContent = s.status === 'playing' ? '已連線' : s.status === 'left' ? '對手已離開' : '已斷線';
+  conn.textContent = s.status === 'playing' ? (s.syncing ? '同步中' : '已連線')
+    : s.status === 'left' ? '對手已離開' : s.status === 'disconnected' ? '重新連線中' : '已斷線';
 }
 
 function renderPlayers(g) {
@@ -515,18 +814,22 @@ function localStatus(g) {
 function onlineStatus(g) {
   const s = session;
   if (s.status === 'error') {
-    const [title, detail] = ERRORS[s.error] ?? ERRORS.protocol;
+    const [title, detail] = VERSION_ERRORS[s.error] ?? ERRORS[s.error] ?? ERRORS.protocol;
     return [title, detail, 'bad'];
   }
   const r = g.result;
   if (r) {
     const [win, lose] = ONLINE_RESULT[r.reason] ?? ['你贏了', '對手贏了'];
     const text = !r.winner ? RESULT_TEXT[r.reason](r) : r.winner === s.myColor ? win : lose;
-    const note = s.status === 'left' ? '對手離開了房間。' : s.status === 'disconnected' ? '連線已經中斷。' : '';
+    const note = s.status === 'left' ? '對手離開了房間。' : s.status === 'disconnected' ? '連線中斷了。' : '';
     return [text, note, 'over'];
   }
   if (s.status === 'left') return ['對手離開了', '', 'bad'];
-  if (s.status === 'disconnected') return ['連線中斷', '對手可能關掉了網頁，或網路斷線了。', 'bad'];
+  if (s.status === 'disconnected') {
+    const why = s.role === 'host' ? '對手可能關掉了網頁，或網路斷了。' : '房主可能關掉了網頁，或網路斷了。';
+    return ['連線中斷', `${why}對手斷線 ${ABANDON_MS / 60000} 分鐘之後，可以宣告勝利。`, 'bad'];
+  }
+  if (s.syncing) return ['正在同步棋局…', '', ''];
   if (g.turn === s.myColor) return [g.inCheck ? '你被將軍了，輪到你' : '輪到你', '', ''];
   return [g.inCheck ? '將軍！等對手走' : '等對手走', '', ''];
 }
@@ -537,8 +840,9 @@ function renderControls(g) {
   const s = session;
   const playing = !g.over && (!online || s.status === 'playing');
   $('#controls').hidden = !playing;
-  // 棋局結束（或連線斷了、下不下去）才能匯出：對局中一鍵開 lichess 分析等於開引擎
-  $('#pgn').hidden = playing;
+  // 棋局結束（或對手離開、出錯，下不下去）才能匯出：對局中一鍵開 lichess 分析等於開引擎。
+  // 連線中斷還會接回來，也不能匯出
+  $('#pgn').hidden = playing || (!g.over && s?.status === 'disconnected');
   if (playing) {
     $('#draw').textContent = online ? '提和' : '和棋';
     $('#draw').disabled = online && !s.canOfferDraw;
@@ -589,7 +893,10 @@ function renderRequests() {
 
 /** [文字, 種類（incoming 對方的請求、pending 自己的、notice 提示）, 按鈕] */
 function requestItems(s) {
-  if (s.status !== 'playing' || !s.game) return [];
+  if (!s.game) return [];
+  if (s.status === 'error' && VERSION_ERRORS[s.error]) return [[VERSION_ERRORS[s.error][2], 'notice', [['重新整理', 'reload', true]]]];
+  if (s.status === 'disconnected') return reconnectItems(s);
+  if (s.status !== 'playing') return [];
   const r = s.requests;
   const items = [];
   if (r.draw.me) items.push(['你提議和棋，等對手回應…', 'pending']);
@@ -602,6 +909,24 @@ function requestItems(s) {
   if (r.rematch.me && !r.rematch.peer) items.push(['你想再來一局，等對手回應…', 'pending']);
   else if (r.rematch.peer && !r.rematch.me) items.push(['對手想再來一局，按「同意再來一局」就開始（顏色互換）', 'incoming']);
   if (s.notice) items.push([NOTICES[s.notice], 'notice']);
+  return items;
+}
+
+/** 連線中斷時：重連的進度、斷線太久時的選擇 */
+function reconnectItems(s) {
+  const items = [];
+  if (s.canAbandon) {
+    items.push([`對手已經斷線超過 ${ABANDON_MS / 60000} 分鐘。可以宣告勝利、以和棋結束，或繼續等對方回來。`, 'incoming',
+      [['宣告勝利', 'abandon-win', true], ['和棋結束', 'abandon-draw']]]);
+  }
+  const tried = rejoinTries ? `（已經試了 ${rejoinTries} 次）` : '';
+  if (s.role === 'guest') {
+    items.push([s.linked ? '連上了，正在同步棋局…' : `正在重新連線…${tried}`, 'pending', s.linked ? [] : [['立即重連', 'reconnect']]]);
+  } else if (hosting === 'claiming') {
+    items.push([`正在拿回房間碼…${tried}剛才的連線如果沒有正常關掉，要等配對伺服器放掉，最多約 1 分半鐘。`, 'pending']);
+  } else {
+    items.push([s.linked ? '對手連回來了，正在同步棋局…' : '等對手連回來…', 'pending']);
+  }
   return items;
 }
 

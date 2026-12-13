@@ -1,11 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Session, CHAT_LIMIT } from '../js/session.js';
+import { Session, CHAT_LIMIT, ABANDON_MS } from '../js/session.js';
 import { PROTO, MAX_CHAT_LENGTH, parseMessage } from '../js/protocol.js';
 
 /**
  * 假的網路：訊息先排進佇列，flush() 時才依序送到，送之前跟真的一樣經過 JSON 和 parseMessage。
  * 一端關掉時，先前已經送出的訊息還是會送到，之後對方才知道斷線。
+ * cut() 模擬網路斷掉：兩端都會收到斷線通知，還在路上的訊息都不見。
  */
 function network() {
   const queue = [];
@@ -38,6 +39,12 @@ function network() {
       },
       onMessage(fn) { me.onMessage = fn; },
       onClose(fn) { me.onClose = fn; },
+      cut() {
+        for (const end of [me, other].filter(e => e.open)) {
+          end.open = false;
+          queue.push(() => end.onClose());
+        }
+      },
     });
     return [make(ends[0], ends[1]), make(ends[1], ends[0])];
   }
@@ -49,10 +56,10 @@ const fixed = value => n => new Uint8Array(n).fill(value);
 const counting = () => { let i = 0; return n => Uint8Array.from({ length: n }, () => i++ & 255); };
 
 /** 房主和加入者連好、開好局 */
-function setup({ color = 'w', rand = fixed(1) } = {}) {
+function setup({ color = 'w', rand = fixed(1), now } = {}) {
   const net = network();
-  const host = new Session({ role: 'host', peerId: 'p2pchess-K7M2QX', color, randomBytes: rand });
-  const guest = new Session({ role: 'guest', peerId: 'guest-1' });
+  const host = new Session({ role: 'host', peerId: 'p2pchess-K7M2QX', color, randomBytes: rand, now });
+  const guest = new Session({ role: 'guest', peerId: 'guest-1', now });
   const [hostEnd, guestEnd] = net.pair();
   host.attach(hostEnd);
   guest.attach(guestEnd);
@@ -114,31 +121,57 @@ test('重複收到同一個事件會忽略', () => {
   assert.equal(guest.game.v, 1);
 });
 
-test('對方送來不合法的棋步、漏了編號、同一個編號卻不一樣：都算不同步', () => {
+test('收到對不上的事件（不合法、跳號、同一個編號內容不同）：雙方交換 SYNC，以實際的紀錄為準', () => {
   const cases = [
     { type: 'MOVE', v: 1, ply: 1, uci: 'e2e5', clock: null },   // 不合法
     { type: 'MOVE', v: 2, ply: 1, uci: 'e2e4', clock: null },   // 編號跳號
     { type: 'MOVE', v: 1, ply: 1, uci: 'g1f3', clock: null },   // 跟本地第 1 個事件不同（見下面先走了 e4）
   ];
   for (const [i, msg] of cases.entries()) {
-    const { net, host, guest, hostEnd } = setup();
+    const { net, host, guest, hostEnd, guestEnd } = setup();
     if (i === 2) {
       host.move('e2e4');
       net.flush();
     }
-    hostEnd.send(msg);
+    hostEnd.send(msg);   // 繞過 session 直接送：房主自己的紀錄裡沒有這個事件
     net.flush();
-    assert.equal(guest.status, 'error', JSON.stringify(msg));
-    assert.equal(guest.error, 'desync');
-    assert.equal(host.status, 'disconnected', '不同步的一方會斷線');
+    assert.equal(guestEnd.sent.at(-1).type, 'SYNC', JSON.stringify(msg));
+    assert.equal(hostEnd.sent.at(-1).type, 'SYNC', '房主收到 SYNC 時還沒送過，先回送一份');
+    for (const s of [host, guest]) {
+      assert.equal(s.status, 'playing');
+      assert.equal(s.syncing, false);
+    }
+    assert.deepEqual(guest.game.history(), i === 2 ? ['e4'] : []);
+    assert.deepEqual(guest.game.events, host.game.events);
   }
 });
 
-test('不是輪到的那方送棋步也算不同步', () => {
-  const { net, host, guestEnd } = setup();
+test('同步中操作鎖住，收到的事件一律忽略', () => {
+  const t = setup();
+  const { net, host, guest, hostEnd } = t;
+  play(t, 'e2e4');
+  hostEnd.send({ type: 'MOVE', v: 5, ply: 2, uci: 'e7e5', clock: null });
+  net.step();   // 加入者收到跳號的事件，送出 SYNC
+  assert.equal(guest.syncing, true);
+  assert.equal(guest.canMove, false);
+  assert.equal(guest.move('e7e5'), false);
+  assert.equal(guest.canOfferDraw, false);
+  assert.equal(guest.canChat, true, '聊天不受影響');
+  hostEnd.send({ type: 'MOVE', v: 2, ply: 2, uci: 'd7d5', clock: null });
+  net.flush();
+  assert.equal(guest.syncing, false);
+  assert.deepEqual(guest.game.history(), ['e4'], '同步時收到的事件不算');
+  assert.equal(guest.canMove, true);
+  assert.equal(host.game.v, guest.game.v);
+});
+
+test('不是輪到的那方送棋步：同步之後作廢', () => {
+  const { net, host, guest, guestEnd } = setup();
   guestEnd.send({ type: 'MOVE', v: 1, ply: 1, uci: 'e7e5', clock: null });
   net.flush();
-  assert.equal(host.error, 'desync');
+  assert.equal(host.status, 'playing');
+  assert.equal(host.game.v, 0);
+  assert.equal(guest.game.v, 0);
 });
 
 test('已經有加入者，第三人連進來會收到 ROOM_FULL，原本的對局不受影響', () => {
@@ -386,14 +419,15 @@ test('雙方同時提和：房主直接同意，加入者等著收，兩邊的�
   assert.equal(host.game.events.at(-1).by, host.myColor, '用的是房主的 ACCEPT_DRAW');
 });
 
-test('沒有提和卻收到同意和棋：不同步', () => {
+test('沒有提和卻收到同意和棋：兩邊對不上，同步之後以實際的紀錄為準', () => {
   const t = setup();
-  const { net, host, guestEnd } = t;
+  const { net, host, guest, guestEnd } = t;
   play(t, 'e2e4');
-  guestEnd.send({ type: 'ACCEPT_DRAW', v: 2, ply: 1 });   // 繞過 session 直接送
+  guestEnd.send({ type: 'ACCEPT_DRAW', v: 2, ply: 1 });   // 繞過 session 直接送：加入者自己的紀錄裡沒有
   net.flush();
-  assert.equal(host.status, 'error');
-  assert.equal(host.error, 'desync');
+  assert.equal(host.status, 'playing');
+  assert.equal(host.game.over, false);
+  assert.deepEqual(host.game.events, guest.game.events);
 });
 
 test('對方被拒絕後馬上又提和：收到的一方也會擋下來', () => {
@@ -652,4 +686,276 @@ test(`聊天紀錄最多留 ${CHAT_LIMIT} 則`, () => {
   for (let i = 0; i < CHAT_LIMIT + 5; i++) host.sendChat(`#${i}`);
   assert.equal(host.chat.length, CHAT_LIMIT);
   assert.equal(host.chat[0].text, '#5');
+});
+
+/* ─── 重連與同步（里程碑 4） ─── */
+
+/** 把房主和加入者用一條新的連線接起來（加入者重連） */
+function reconnect(net, host, guest, peerId = 'guest-2') {
+  const [hostEnd, guestEnd] = net.pair();
+  host.attach(hostEnd);
+  guest.attach(guestEnd, peerId);
+  net.flush();
+  return { hostEnd, guestEnd };
+}
+
+test('網路斷掉後加入者重新連上：HELLO 帶 token，交換 SYNC 之後繼續下', () => {
+  const t = setup();
+  const { net, host, guest, hostEnd } = t;
+  play(t, 'e2e4', 'e7e5');
+  hostEnd.cut();
+  net.flush();
+  assert.equal(host.status, 'disconnected');
+  assert.equal(guest.status, 'disconnected');
+  assert.equal(guest.linked, false);
+  const again = reconnect(net, host, guest);
+  assert.deepEqual(again.guestEnd.sent[0], { type: 'HELLO', proto: PROTO, app: again.guestEnd.sent[0].app, peerId: 'guest-2', gameId: host.gameId, token: host.token });
+  assert.deepEqual(again.hostEnd.sent.map(m => m.type), ['HELLO', 'SYNC']);
+  assert.deepEqual(again.guestEnd.sent.map(m => m.type), ['HELLO', 'SYNC']);
+  for (const s of [host, guest]) {
+    assert.equal(s.status, 'playing');
+    assert.equal(s.notice, 'reconnected');
+    assert.equal(s.disconnectedAt, null);
+  }
+  assert.equal(host.peerPeerId, 'guest-2');
+  play({ net, host, guest }, 'g1f3');
+  assert.deepEqual(guest.game.history(), ['e4', 'e5', 'Nf3']);
+  assert.equal(host.notice, null, '下一個事件就清掉提示');
+});
+
+test('斷線前送出、對方沒收到的棋步：重連後補上', () => {
+  const t = setup();
+  const { net, host, guest, hostEnd } = t;
+  play(t, 'e2e4');
+  guest.move('e7e5');
+  hostEnd.cut();   // 加入者的 e5 還在路上就斷了
+  net.flush();
+  assert.deepEqual(host.game.history(), ['e4']);
+  reconnect(net, host, guest);
+  assert.deepEqual(host.game.history(), ['e4', 'e5']);
+  assert.equal(host.notice, 'resynced', '房主的棋局有變動');
+  assert.equal(guest.notice, 'reconnected');
+  assert.equal(host.canMove, true);
+});
+
+test('交錯：同意悔棋的同時對方走了一步 → 悔棋優先（ply 比較小）', () => {
+  const t = setup();
+  const { net, host, guest } = t;
+  play(t, 'e2e4', 'e7e5');
+  assert.ok(host.requestUndo(), '輪到自己時要求：退兩步');
+  net.flush();
+  assert.ok(guest.acceptUndo());
+  assert.ok(host.move('g1f3'), '要求悔棋之後還是可以走（走了請求就失效）');
+  net.flush();
+  for (const s of [host, guest]) {
+    assert.equal(s.status, 'playing');
+    assert.deepEqual(s.game.history(), []);
+  }
+  assert.deepEqual(host.game.events, guest.game.events);
+  assert.equal(host.notice, 'resynced', '房主的 Nf3 作廢了');
+});
+
+test('交錯：投降的同時對方走了一步 → 投降優先；雙方同時投降 → 以房主的為準', () => {
+  {
+    const t = setup();
+    const { net, host, guest } = t;
+    play(t, 'e2e4', 'e7e5');
+    guest.resign();
+    host.move('g1f3');
+    net.flush();
+    assert.deepEqual(host.game.result, { winner: 'w', reason: 'resign' });
+    assert.deepEqual(host.game.events, guest.game.events);
+    assert.deepEqual(host.game.history(), ['e4', 'e5']);
+  }
+  {
+    const t = setup();
+    const { net, host, guest } = t;
+    play(t, 'e2e4');
+    guest.resign();
+    host.resign();
+    net.flush();
+    assert.deepEqual(guest.game.result, { winner: 'b', reason: 'resign' }, '房主（白方）的投降');
+    assert.deepEqual(host.game.events, guest.game.events);
+  }
+});
+
+test('合併後的紀錄不合法：棋局不一致', () => {
+  const { net, host, guestEnd } = setup();
+  guestEnd.send({ type: 'SYNC', gameId: host.gameId, events: [{ type: 'MOVE', ply: 1, uci: 'e2e5', clock: null, by: 'w' }], clock: null });
+  net.flush();
+  assert.equal(host.status, 'error');
+  assert.equal(host.error, 'desync');
+});
+
+test('加入者重新整理（從存檔恢復）：舊的連線還沒斷，房主換成新的那條', () => {
+  const t = setup();
+  const { net, host, guest } = t;
+  play(t, 'e2e4', 'e7e5');
+  const save = guest.snapshot();
+  assert.deepEqual(save, { role: 'guest', gameId: host.gameId, myColor: 'b', token: host.token, timeControl: null, events: host.game.events });
+  const reloaded = new Session({ role: 'guest', peerId: 'guest-9', restore: save });
+  assert.equal(reloaded.status, 'disconnected');
+  assert.deepEqual(reloaded.game.history(), ['e4', 'e5']);
+  assert.equal(reloaded.canMove, false);
+  assert.equal(host.status, 'playing', '房主還沒發現舊的連線斷了');
+  reconnect(net, host, reloaded, 'guest-9');
+  assert.equal(host.status, 'playing');
+  assert.equal(reloaded.status, 'playing');
+  assert.equal(guest.status, 'disconnected', '舊的那條被房主關掉了');
+  play({ net, host, guest: reloaded }, 'g1f3', 'b8c6');
+  assert.deepEqual(reloaded.game.history(), host.game.history());
+});
+
+test('房主重新整理（從存檔恢復）：加入者重連後繼續', () => {
+  const t = setup();
+  const { net, host, guest, hostEnd } = t;
+  play(t, 'e2e4');
+  const reloaded = new Session({ role: 'host', peerId: 'p2pchess-K7M2QX', restore: host.snapshot() });
+  hostEnd.cut();
+  net.flush();
+  reconnect(net, reloaded, guest);
+  assert.equal(reloaded.status, 'playing');
+  assert.equal(reloaded.myColor, 'w');
+  assert.equal(guest.status, 'playing');
+  play({ net, host: reloaded, guest }, 'e7e5');
+  assert.deepEqual(reloaded.game.history(), ['e4', 'e5']);
+});
+
+test('重連時沒有 token：房間已滿；token 不對：找不到這盤棋', () => {
+  const t = setup();
+  const { net, host, guest, hostEnd } = t;
+  hostEnd.cut();
+  net.flush();
+  const third = new Session({ role: 'guest', peerId: 'guest-3' });
+  reconnect(net, host, third, 'guest-3');
+  assert.equal(third.error, 'room-full');
+  const fake = new Session({ role: 'guest', peerId: 'guest-4', restore: { ...guest.snapshot(), token: 'f'.repeat(32) } });
+  reconnect(net, host, fake, 'guest-4');
+  assert.equal(fake.error, 'gone');
+  assert.equal(host.status, 'disconnected', '房主繼續等原本的加入者');
+  reconnect(net, host, guest);
+  assert.equal(host.status, 'playing');
+});
+
+test('房主那邊已經是新的房間（token 不同）：加入者顯示找不到這盤棋', () => {
+  const t = setup();
+  const { net, guest, hostEnd } = t;
+  hostEnd.cut();
+  net.flush();
+  const fresh = new Session({ role: 'host', peerId: 'p2pchess-K7M2QX', color: 'w', randomBytes: fixed(7) });
+  reconnect(net, fresh, guest);
+  assert.equal(guest.status, 'error');
+  assert.equal(guest.error, 'gone');
+});
+
+test('房主開了新局、加入者沒收到 GAME_START 就斷線：重連時補送，加入者跟著換到新局', () => {
+  const t = setup({ rand: counting() });
+  const { net, host, guest, hostEnd } = t;
+  play(t, 'e2e4');
+  guest.resign();
+  net.flush();
+  guest.rematch();
+  net.flush();
+  const oldGameId = guest.gameId;
+  host.rematch();          // 房主同意：直接開新局、送 GAME_START
+  hostEnd.cut();           // 加入者還沒收到就斷了
+  net.flush();
+  assert.equal(guest.gameId, oldGameId);
+  assert.ok(host.move('e7e5') === false && host.myColor === 'b', '房主換成黑方，等白方先走');
+  const again = reconnect(net, host, guest);
+  assert.deepEqual(again.hostEnd.sent.map(m => m.type), ['HELLO', 'GAME_START', 'SYNC']);
+  assert.equal(guest.gameId, host.gameId);
+  assert.equal(guest.myColor, 'w');
+  assert.equal(guest.status, 'playing');
+  assert.equal(guest.game.v, 0);
+  assert.equal(guest.canMove, true);
+  assert.equal(host.status, 'playing');
+});
+
+test(`對手斷線超過 ${ABANDON_MS / 60000} 分鐘：可以宣告勝利，對手回來同步時看到結果`, () => {
+  let now = 1000;
+  const t = setup({ now: () => now });
+  const { net, host, guest, hostEnd } = t;
+  play(t, 'e2e4');
+  guest.move('e7e5');
+  hostEnd.cut();   // 加入者的 e5 沒送到
+  net.flush();
+  assert.equal(host.disconnectedAt, 1000);
+  assert.equal(host.abandonIn, ABANDON_MS);
+  assert.equal(host.canAbandon, false);
+  assert.equal(host.abandon('win'), false);
+  now += ABANDON_MS - 1;
+  assert.equal(host.canAbandon, false);
+  now += 1;
+  assert.equal(host.canAbandon, true);
+  assert.equal(host.abandon('win'), true);
+  assert.deepEqual(host.game.result, { winner: 'w', reason: 'abandon' });
+  assert.equal(host.canAbandon, false, '已經結束了');
+  assert.equal(host.abandonIn, null);
+  reconnect(net, host, guest);
+  assert.deepEqual(guest.game.result, { winner: 'w', reason: 'abandon' }, 'ABANDON 的 ply 比加入者沒送到的 e5 小');
+  assert.deepEqual(guest.game.history(), ['e4']);
+  assert.equal(guest.notice, 'resynced');
+  assert.deepEqual(guest.game.events, host.game.events);
+});
+
+test('和棋結束；斷線前已經結束的棋局不能宣告勝利', () => {
+  let now = 0;
+  {
+    const t = setup({ now: () => now });
+    t.hostEnd.cut();
+    t.net.flush();
+    now += ABANDON_MS;
+    assert.ok(t.guest.abandon('draw'));
+    assert.deepEqual(t.guest.game.result, { winner: null, reason: 'abandon' });
+  }
+  {
+    const t = setup({ now: () => now });
+    t.guest.resign();
+    t.net.flush();
+    t.hostEnd.cut();
+    t.net.flush();
+    now += ABANDON_MS;
+    assert.equal(t.host.canAbandon, false);
+  }
+});
+
+test('重連途中連線又斷了：回到 disconnected，斷線時間不變', () => {
+  let now = 0;
+  const t = setup({ now: () => now });
+  const { net, host, guest, hostEnd } = t;
+  hostEnd.cut();
+  net.flush();
+  now = 5000;
+  const [hostEnd2, guestEnd2] = net.pair();
+  host.attach(hostEnd2);
+  guest.attach(guestEnd2, 'guest-2');
+  net.step();   // 房主的 HELLO 到了，加入者送出 SYNC
+  assert.equal(guest.linked, true);
+  assert.equal(guest.syncing, true);
+  hostEnd2.cut();
+  net.flush();
+  assert.equal(guest.status, 'disconnected');
+  assert.equal(guest.syncing, false);
+  assert.equal(guest.linked, false);
+  assert.equal(guest.disconnectedAt, 0);
+  reconnect(net, host, guest, 'guest-3');
+  assert.equal(guest.status, 'playing');
+});
+
+test('斷線中離開：不送東西、直接關掉', async () => {
+  const { net, host, hostEnd } = setup();
+  hostEnd.cut();
+  net.flush();
+  const before = hostEnd.sent.length;
+  await host.leave();
+  assert.equal(host.status, 'closed');
+  assert.equal(hostEnd.sent.length, before);
+});
+
+test('從存檔恢復：紀錄不合法就丟錯；snapshot 開局之後才有', () => {
+  assert.equal(new Session({ role: 'host', peerId: 'p2pchess-K7M2QX' }).snapshot(), null);
+  assert.throws(() => new Session({
+    role: 'guest', peerId: 'g', restore: { gameId: '0123456789abcdef', myColor: 'b', token: 'a'.repeat(32), timeControl: null, events: [{ type: 'MOVE', ply: 1, uci: 'e2e5', clock: null, by: 'w' }] },
+  }));
 });

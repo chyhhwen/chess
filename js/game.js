@@ -7,6 +7,7 @@
 //   { type: 'ACCEPT_DRAW', ply, by }            同意和棋
 //   { type: 'CLAIM_DRAW',  ply, reason, by }    要求和棋：reason 是 'threefold' 或 'fifty'
 //   { type: 'RESIGN',      ply, by }            投降
+//   { type: 'ABANDON',     ply, outcome, by }   對手斷線太久，留下的一方宣告勝利（outcome 'win'）或和棋結束（'draw'）
 // 名稱和欄位跟第 6 節的訊息相同（訊息另外帶 v）。by 是 'w' 或 'b'：
 // 連線時由誰送的就知道，但 SYNC 會傳整份紀錄，所以紀錄裡要存。
 // 提和、悔棋的「請求」不改變棋局，不算事件，由 session.js 管。超時（FLAG）在里程碑 5 加。
@@ -20,6 +21,27 @@ const isColor = c => c === 'w' || c === 'b';
 
 /** FEN 裡的半回合計數（距離上次吃子或動兵幾個半回合） */
 export const halfmoveClock = fen => Number(fen.split(' ')[4]);
+
+const EVENT_FIELDS = ['type', 'ply', 'uci', 'clock', 'reason', 'outcome', 'by'];
+/** 兩個事件是不是同一個（缺的欄位當作 null） */
+export const sameEvent = (a, b) => !!a && !!b && EVENT_FIELDS.every(f => (a[f] ?? null) === (b[f] ?? null));
+/** 兩份事件紀錄是不是一樣 */
+export const sameLog = (a, b) => a.length === b.length && a.every((e, i) => sameEvent(e, b[i]));
+
+/**
+ * 合併房主和加入者的事件紀錄（第 7 節）。兩邊用同一個函式、同樣的輸入，結果必定一樣：
+ * - 一份是另一份的開頭 → 採用比較長的那份（斷線前送出、對方沒收到的事件會補上）
+ * - 從某個事件開始分岔 → 比較分岔處的兩個事件：ply 小的優先，一樣的話以房主的為準；
+ *   採用勝出那方的整份紀錄，另一方分岔之後的事件全部作廢
+ * 回傳新的陣列；合併後的紀錄合不合法要另外檢查（new Game({ events })）
+ */
+export function mergeLogs(host, guest) {
+  let i = 0;
+  while (i < host.length && i < guest.length && sameEvent(host[i], guest[i])) i++;
+  if (i === host.length) return guest.slice();
+  if (i === guest.length) return host.slice();
+  return guest[i].ply < host[i].ply ? guest.slice() : host.slice();
+}
 
 /** 對局結果 → PGN 的結果記號 */
 const RESULT_TOKEN = r => (!r ? '*' : r.winner === 'w' ? '1-0' : r.winner === 'b' ? '0-1' : '1/2-1/2');
@@ -124,6 +146,11 @@ export class Game {
     return this.#try({ type: 'RESIGN', ply: this.ply, by: color });
   }
 
+  /** 對手斷線太久：color 宣告勝利（outcome 'win'）或和棋結束（'draw'）。等了多久由 session.js 管 */
+  abandon(color, outcome) {
+    return this.#try({ type: 'ABANDON', ply: this.ply, outcome, by: color });
+  }
+
   /** 驗證並套用一個事件（自己的或對方送來的）；不合法就不動，回傳 false */
   apply(e) {
     if (this.over || !e || typeof e !== 'object') return false;
@@ -155,6 +182,10 @@ export class Game {
       case 'RESIGN':
         if (!isColor(e.by) || e.ply !== this.ply) return false;
         this.#result = { winner: opposite(e.by), reason: 'resign' };
+        break;
+      case 'ABANDON':
+        if (!isColor(e.by) || e.ply !== this.ply || (e.outcome !== 'win' && e.outcome !== 'draw')) return false;
+        this.#result = { winner: e.outcome === 'win' ? e.by : null, reason: 'abandon' };
         break;
       default:
         return false;

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   PROTO, MAX_MESSAGE_LENGTH, MAX_CHAT_LENGTH, EVENT_TYPES, newRoomCode, parseRoomCode, hostPeerId, newGameId, newToken,
-  parseMessage, eventToMessage, messageToEvent,
+  parseMessage, eventToMessage, messageToEvent, cleanEvent, MAX_EVENTS,
 } from '../js/protocol.js';
 
 const bytes = (...values) => {
@@ -107,4 +107,38 @@ test('訊息驗證：聊天是 1～200 字的文字或認得的表情，剛好�
     { type: 'CHAT', text: 'hi', emote: 'happy' },
     { type: 'CHAT', text: 42 },
   ]) assert.equal(parseMessage(JSON.stringify(bad)), null, JSON.stringify(bad).slice(0, 60));
+});
+
+test('訊息驗證：SYNC 帶整份事件紀錄，每個事件只留認得的欄位', () => {
+  const events = [
+    { type: 'MOVE', ply: 1, uci: 'e2e4', clock: null, by: 'w', extra: 1 },
+    { type: 'ACCEPT_UNDO', ply: 0, by: 'b' },
+    { type: 'ABANDON', ply: 0, outcome: 'win', by: 'w' },
+  ];
+  const msg = parseMessage(JSON.stringify({ type: 'SYNC', gameId: '0123456789abcdef', events, clock: null }));
+  assert.deepEqual(msg, {
+    type: 'SYNC', gameId: '0123456789abcdef', clock: null,
+    events: [{ type: 'MOVE', ply: 1, uci: 'e2e4', clock: null, by: 'w' }, events[1], events[2]],
+  });
+  assert.deepEqual(parseMessage('{"type":"SYNC","gameId":"0123456789abcdef","events":[],"clock":null}').events, []);
+  for (const bad of [
+    { type: 'MOVE', ply: 1, uci: 'e2e4', clock: null },                 // 沒有 by
+    { type: 'MOVE', ply: 0, uci: 'e2e4', clock: null, by: 'w' },
+    { type: 'ABANDON', ply: 3, outcome: 'lose', by: 'b' },
+    { type: 'CLAIM_DRAW', ply: 3, reason: 'bored', by: 'b' },
+    { type: 'FLAG', ply: 3, by: 'b' },
+    'MOVE',
+  ]) {
+    assert.equal(cleanEvent(bad), null, JSON.stringify(bad));
+    assert.equal(parseMessage(JSON.stringify({ type: 'SYNC', gameId: '0123456789abcdef', events: [bad], clock: null })), null);
+  }
+  const many = Array.from({ length: MAX_EVENTS + 1 }, () => ({ type: 'RESIGN', ply: 0, by: 'w' }));
+  assert.equal(parseMessage(JSON.stringify({ type: 'SYNC', gameId: '0123456789abcdef', events: many, clock: null })), null);
+  assert.ok(!EVENT_TYPES.has('ABANDON') && !EVENT_TYPES.has('SYNC'), 'ABANDON 只會出現在 SYNC 的紀錄裡');
+});
+
+test('訊息驗證：PING、PONG 帶時間', () => {
+  assert.deepEqual(parseMessage('{"type":"PING","t":123}'), { type: 'PING', t: 123 });
+  assert.deepEqual(parseMessage('{"type":"PONG","t":0}'), { type: 'PONG', t: 0 });
+  assert.equal(parseMessage('{"type":"PING"}'), null);
 });

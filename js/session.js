@@ -1,6 +1,6 @@
 // 一場連線對局的協定邏輯（見架構文件第 4～8 節）：HELLO、GAME_START、事件收送、
-// 提和、悔棋、投降、再來一局、聊天、ROOM_FULL、LEAVE。
-// 不碰 DOM 也不碰 PeerJS：連線（link）由外面給，所以可以在 node 裡用假的連線測。
+// 提和、悔棋、投降、再來一局、聊天、重連與 SYNC、ROOM_FULL、LEAVE。
+// 不碰 DOM、PeerJS、localStorage：連線（link）由外面給、存檔由外面存（snapshot、restore），所以可以在 node 裡用假的連線測。
 //
 // link 要提供：
 //   send(msg)        送出訊息物件
@@ -12,11 +12,20 @@
 // - 請求帶送出當下的 ply；收到時 ply 對不上（中間有人走過、悔過棋）就是過期的，直接忽略
 // - 提和：被提和的一方走子或拒絕就失效，提和方自己走子不影響。悔棋：任何一方走子就失效
 // - 被拒絕之後，棋局有新的事件之前不能再提同一種請求；收到的一方也照這個規則擋，免得被洗版
-// - 雙方同時提出（訊息在路上交錯）時以房主為準，不必等 SYNC（里程碑 4），兩邊的紀錄也會一樣：
+// - 雙方同時提出（訊息在路上交錯）時以房主為準，不必等 SYNC，兩邊的紀錄也會一樣：
 //   提和 → 房主直接送 ACCEPT_DRAW，加入者等著收；悔棋 → 留下房主的請求，加入者取消自己的；
 //   再來一局 → 房主直接開新局
-// - 斷線、對手離開時，所有請求都取消
-import { Game, opposite } from './game.js';
+// - 斷線、對手離開、同步時，所有請求都取消
+//
+// 重連與同步（第 7、8 節）：
+// - 斷線後由加入者重新連房主（外面負責重試）。加入者的 HELLO 帶 gameId 和 token，
+//   房主驗過 token 才接受；舊的連線還沒發現斷了，就換成新的那條
+// - 連上後雙方互送 SYNC（整份事件紀錄），用同一個合併函式（game.mergeLogs）算出一樣的結果。
+//   房主已經開了新局（加入者沒收到再來一局的 GAME_START）時，房主先補送 GAME_START
+// - 對局中收到對不上的事件（編號跳號、同一個編號內容不同、不合法）也送 SYNC。等對方的 SYNC 時鎖住操作，
+//   收到的事件一律忽略（對方的 SYNC 已經包含了）。收到 SYNC 時自己還沒送過，就先回送一份
+// - 斷線超過 ABANDON_MS，可以宣告勝利或和棋結束（ABANDON 事件，不送出，等重連時隨 SYNC 給對方）
+import { Game, opposite, mergeLogs, sameEvent, sameLog } from './game.js';
 import {
   PROTO, APP_VERSION, EVENT_TYPES, EMOTES, MAX_CHAT_LENGTH, randomBytes as defaultRandomBytes,
   newGameId, newToken, eventToMessage, messageToEvent,
@@ -26,9 +35,8 @@ import {
 export const GRACE_MS = 1500;
 /** 聊天紀錄最多留幾則 */
 export const CHAT_LIMIT = 200;
-
-const EVENT_FIELDS = ['type', 'ply', 'uci', 'clock', 'reason', 'by'];
-const sameEvent = (a, b) => !!a && !!b && EVENT_FIELDS.every(f => (a[f] ?? null) === (b[f] ?? null));
+/** 對手斷線多久之後，可以宣告勝利或和棋結束（第 8 節） */
+export const ABANDON_MS = 2 * 60 * 1000;
 
 /** 一種請求的狀態：me 是自己送出的、peer 是對方送來的，值是送出當下的 ply，沒有是 null */
 const noRequest = () => ({ me: null, peer: null });
@@ -36,11 +44,11 @@ const noRequest = () => ({ me: null, peer: null });
 /**
  * status：
  *   waiting       房主等人加入；加入者連上了，等房主送 GAME_START
- *   playing       對局中（已經分出勝負也算，棋盤還留著，可以聊天、再來一局）
- *   disconnected  對局中連線斷了（重連在里程碑 4）
+ *   playing       對局中（已經分出勝負也算，棋盤還留著，可以聊天、再來一局）。syncing 時操作先鎖住
+ *   disconnected  連線斷了，等重連（從存檔恢復時也是這個狀態）；重新連上、SYNC 完才回到 playing
  *   left          對手按了離開
- *   error         不能繼續，原因看 error：
- *                 room-full、old-version（自己版本舊）、peer-old-version（房主版本舊）、desync、protocol、closed
+ *   error         不能繼續，原因看 error：room-full、old-version（自己版本舊）、peer-old-version（房主版本舊）、
+ *                 gone（重連時房主那邊已經沒有這盤棋）、desync（合併後的紀錄不合法）、protocol、closed
  *   closed        自己離開了
  */
 export class Session {
@@ -51,9 +59,10 @@ export class Session {
   #timeControl;
   #randomBytes;
   #onChange;
+  #now;
   #links = new Map();   // 連線 → 對方的 HELLO（還沒收到是 null）
   #link = null;         // 對手那條連線
-  #peerPeerId = null;   // 對手的 peer id（里程碑 4 重連用）
+  #peerPeerId = null;   // 對手的 peer id（HELLO 交換來的；重連一律由加入者連房主的固定 id，目前只是記著）
   #game = null;
   #myColor = null;
   #gameId = null;
@@ -67,6 +76,8 @@ export class Session {
   #notice = null;
   #chat = [];
   #chatSeq = 0;
+  #syncing = null;          // 送出 SYNC、等對方的 SYNC 時：{ gameId, events } 是自己送出的那份
+  #disconnectedAt = null;   // 斷線的時間（#now() 的值）
 
   /**
    * @param {object} o
@@ -77,8 +88,13 @@ export class Session {
    * @param {(n: number) => Uint8Array} [o.randomBytes] 測試時可以換成固定的亂數
    * @param {(session: Session) => void} [o.onChange] 狀態有變就呼叫，畫面據此重畫
    * @param {number} [o.proto] 協定版本，只有測試「對方版本比較舊」時才換
+   * @param {object} [o.restore] 從存檔恢復（snapshot() 的內容）：直接進入 disconnected，等連線
+   * @param {() => number} [o.now] 現在的時間（毫秒），測試時可以換
    */
-  constructor({ role, peerId, color = 'random', timeControl = null, randomBytes = defaultRandomBytes, onChange = () => {}, proto = PROTO }) {
+  constructor({
+    role, peerId, color = 'random', timeControl = null, randomBytes = defaultRandomBytes, onChange = () => {},
+    proto = PROTO, restore = null, now = () => Date.now(),
+  }) {
     if (role !== 'host' && role !== 'guest') throw new Error(`role 只能是 host 或 guest：${role}`);
     this.#role = role;
     this.#peerId = peerId;
@@ -87,6 +103,16 @@ export class Session {
     this.#timeControl = timeControl;
     this.#randomBytes = randomBytes;
     this.#onChange = onChange;
+    this.#now = now;
+    if (restore) {
+      this.#game = new Game({ events: restore.events });   // 紀錄不合法會丟錯，由呼叫的人處理
+      this.#gameId = restore.gameId;
+      this.#myColor = restore.myColor;
+      this.#token = restore.token;
+      this.#timeControl = restore.timeControl ?? null;
+      this.#status = 'disconnected';
+      this.#disconnectedAt = now();
+    }
   }
 
   get role() { return this.#role; }
@@ -98,6 +124,21 @@ export class Session {
   get token() { return this.#token; }
   get timeControl() { return this.#timeControl; }
   get peerPeerId() { return this.#peerPeerId; }
+  /** 正在等對方的 SYNC（操作鎖住） */
+  get syncing() { return this.#syncing !== null; }
+  /** 有一條連線接著（可能還在交換 HELLO、SYNC） */
+  get linked() { return !!this.#link && this.#links.has(this.#link); }
+  /** 斷線的時間（毫秒），沒斷線是 null */
+  get disconnectedAt() { return this.#disconnectedAt; }
+
+  /** 存檔用（第 8 節）：開局之後才有 */
+  snapshot() {
+    if (!this.#game || !this.#token) return null;
+    return {
+      role: this.#role, gameId: this.#gameId, myColor: this.#myColor, token: this.#token,
+      timeControl: this.#timeControl, events: this.#game.events,
+    };
+  }
 
   /** 還沒回應的請求：me 是自己提的、peer 是對方提的 */
   get requests() {
@@ -113,7 +154,10 @@ export class Session {
     return this.#undo.peer === null ? 0 : this.#game.ply - this.#game.undoTarget(opposite(this.#myColor));
   }
 
-  /** 最近一則提示：'draw-declined'、'undo-declined'、'undo-accepted' 或 null。棋局有新的事件就清掉 */
+  /**
+   * 最近一則提示：'draw-declined'、'undo-declined'、'undo-accepted'、
+   * 'reconnected'（重新連上，棋局沒變）、'resynced'（同步之後棋局有變）或 null。棋局有新的事件就清掉
+   */
   get notice() { return this.#notice; }
 
   /** 聊天紀錄（複本）：{ id, from: 'me' | 'peer', color: 送出時執的顏色, text 或 emote } */
@@ -131,24 +175,43 @@ export class Session {
   }
   get canResign() { return this.#inGame; }
   /** 可以按「再來一局」：這局結束了、對手還在、自己還沒按過（對方先提的話，按了就是同意） */
-  get canRematch() { return this.#status === 'playing' && !!this.#game?.over && !this.#rematch.me; }
+  get canRematch() { return this.#status === 'playing' && !this.#syncing && !!this.#game?.over && !this.#rematch.me; }
   get canChat() { return this.#status === 'playing'; }
+  /** 再過多久（毫秒）就可以宣告勝利；不是斷線中、棋局已經結束是 null */
+  get abandonIn() {
+    if (this.#status !== 'disconnected' || !this.#game || this.#game.over) return null;
+    return Math.max(0, ABANDON_MS - (this.#now() - this.#disconnectedAt));
+  }
+  /** 對手斷線超過 ABANDON_MS：可以宣告勝利或和棋結束 */
+  get canAbandon() { return this.abandonIn === 0; }
 
-  /** 連線正常、有棋局、還沒結束 */
-  get #inGame() { return this.#status === 'playing' && !!this.#game && !this.#game.over; }
+  /** 連線正常、有棋局、還沒結束、沒在同步 */
+  get #inGame() { return this.#status === 'playing' && !this.#syncing && !!this.#game && !this.#game.over; }
 
-  /** 房主：每條連進來的連線都交給這裡。加入者：連上房主之後交給這裡 */
-  attach(link) {
-    if (this.#role === 'guest' && this.#link) throw new Error('加入者只會有一條連線');
-    if (this.#status === 'error' || this.#status === 'closed') {
+  /**
+   * 房主：每條連進來的連線都交給這裡。加入者：連上房主之後（包括重連）交給這裡。
+   * peerId：自己這次的 peer id（加入者每次重連都換一個），放進 HELLO
+   */
+  attach(link, peerId = null) {
+    if (peerId) this.#peerId = peerId;
+    if (this.#status === 'error' || this.#status === 'closed' || this.#status === 'left') {
       link.close();
       return;
     }
+    if (this.#role === 'guest') {
+      const old = this.#link;
+      if (old && this.#links.has(old)) {   // 舊的那條還沒發現斷了
+        this.#links.delete(old);
+        old.close();
+        if (this.#status === 'playing') this.#toDisconnected();
+      }
+      this.#link = link;
+    }
     this.#links.set(link, null);
-    if (this.#role === 'guest') this.#link = link;
     link.onMessage(msg => this.#receive(link, msg));
     link.onClose(() => this.#closed(link));
-    link.send({ type: 'HELLO', proto: this.#proto, app: APP_VERSION, peerId: this.#peerId });
+    const resume = this.#role === 'guest' && this.#token ? { gameId: this.#gameId, token: this.#token } : {};
+    link.send({ type: 'HELLO', proto: this.#proto, app: APP_VERSION, peerId: this.#peerId, ...resume });
   }
 
   /* ─── 自己的操作：成功回傳 true ─── */
@@ -249,10 +312,18 @@ export class Session {
     return true;
   }
 
+  /** 對手斷線太久：宣告勝利（'win'）或和棋結束（'draw'）。這時連不到對方，重連時隨 SYNC 給對方 */
+  abandon(outcome) {
+    if (!this.canAbandon) return false;
+    if (!this.#game.abandon(this.#myColor, outcome)) return false;
+    this.#changed();
+    return true;
+  }
+
   /** 離開房間。對局還沒結束就先投降（第 8 節）。回傳的 Promise 在連線都關掉後完成 */
   leave() {
     const link = this.#link;
-    const live = !!link && this.#links.has(link) && (this.#status === 'playing' || this.#status === 'waiting');
+    const live = !!link && this.#links.has(link) && (this.#status === 'playing' || this.#status === 'waiting' || this.#status === 'disconnected');
     if (live && this.#inGame) {
       const e = this.#game.resign(this.#myColor);
       if (e) link.send(eventToMessage(e, this.#game.v));
@@ -274,15 +345,20 @@ export class Session {
     if (link !== this.#link) return;   // 房主：沒被接受的連線，HELLO 之後送什麼都不理
     switch (msg.type) {
       case 'GAME_START': return this.#gameStart(msg);
-      case 'ROOM_FULL': return this.#role === 'guest' ? this.#fail('room-full', 0) : undefined;
+      case 'ROOM_FULL': return this.#roomFull();
       case 'LEAVE': return this.#peerLeft();
+      case 'SYNC': return this.#peerSync(msg);
+      case 'CHAT': return this.#peerChat(msg);
+    }
+    // 重連、同步還沒完成：事件都在對方的 SYNC 裡，請求也過期了
+    if (this.#status !== 'playing' || this.#syncing) return;
+    switch (msg.type) {
       case 'OFFER_DRAW': return this.#peerOffersDraw(msg);
       case 'DECLINE_DRAW': return this.#peerDeclined('draw', msg);
       case 'REQUEST_UNDO': return this.#peerRequestsUndo(msg);
       case 'DECLINE_UNDO': return this.#peerDeclined('undo', msg);
       case 'REMATCH_OFFER': return this.#peerRematch(false);
       case 'REMATCH_ACCEPT': return this.#peerRematch(true);
-      case 'CHAT': return this.#peerChat(msg);
     }
     if (EVENT_TYPES.has(msg.type)) return this.#event(msg);
     // 重複的 HELLO、這個版本還沒處理的訊息：忽略
@@ -290,7 +366,7 @@ export class Session {
 
   #hello(link, msg) {
     if (msg.type !== 'HELLO') {
-      if (msg.type === 'ROOM_FULL' && this.#role === 'guest') return this.#fail('room-full', 0);
+      if (msg.type === 'ROOM_FULL' && this.#role === 'guest') return this.#roomFull();
       return this.#drop(link, 0);     // 第一則一定要是 HELLO
     }
     this.#links.set(link, msg);
@@ -301,14 +377,37 @@ export class Session {
     }
     if (this.#role === 'guest') {
       this.#peerPeerId = msg.peerId;
+      if (this.#token) this.#startSync();   // 重連：交換 SYNC
       return;
     }
-    if (this.#link) {
-      // 已經有加入者：回 ROOM_FULL 再斷開（第 4 節）。帶 token 的重連在里程碑 4 處理
-      link.send({ type: 'ROOM_FULL' });
-      return this.#drop(link, GRACE_MS);
+    if (this.#token || this.#link) {
+      // 已經開過局：只收帶著正確 token 的重連，其他人回 ROOM_FULL 再斷開（第 4 節）
+      if (!this.#token || msg.token !== this.#token) {
+        link.send({ type: 'ROOM_FULL' });
+        return this.#drop(link, GRACE_MS);
+      }
+      return this.#resumeLink(link, msg);
     }
     this.#startAsHost(link, msg);
+  }
+
+  /** 房主：加入者帶著正確的 token 重新連上 */
+  #resumeLink(link, hello) {
+    const old = this.#link;
+    if (old && old !== link && this.#links.has(old)) this.#drop(old, 0);   // 舊的那條還沒發現斷了：換成新的
+    this.#toDisconnected();
+    this.#link = link;
+    this.#peerPeerId = hello.peerId;
+    if (hello.gameId !== this.#gameId) {
+      // 加入者沒收到再來一局的 GAME_START：補送，再用 SYNC 補上新局的事件
+      this.#send({ type: 'GAME_START', gameId: this.#gameId, color: opposite(this.#myColor), timeControl: this.#timeControl, token: this.#token });
+    }
+    this.#startSync();
+  }
+
+  /** 加入者收到 ROOM_FULL：第一次加入就是房間滿了；重連時是房主那邊已經沒有這盤棋 */
+  #roomFull() {
+    if (this.#role === 'guest') this.#fail(this.#token ? 'gone' : 'room-full', 0);
   }
 
   #startAsHost(link, hello) {
@@ -339,34 +438,72 @@ export class Session {
 
   #gameStart(msg) {
     if (this.#role !== 'guest') return this.#fail('protocol');
-    if (this.#game) {
-      // 再來一局：要這局結束了、自己也提出或同意了，房主才會送；token 整個房間都一樣
-      if (!this.#game.over || !this.#rematch.me || msg.token !== this.#token) return this.#fail('protocol');
+    if (this.#token && msg.token !== this.#token) return this.#fail('gone');   // token 整個房間都一樣：不一樣就是別的房間了
+    if (this.#game && this.#status === 'playing') {
+      // 再來一局：要這局結束了、自己也提出或同意了，房主才會送
+      if (this.#syncing || !this.#game.over || !this.#rematch.me) return this.#fail('protocol');
     }
+    // 第一局、再來一局，或是重連時房主已經開了新局（接著會收到房主的 SYNC）
     this.#gameId = msg.gameId;
     this.#token = msg.token;
     this.#myColor = msg.color;
     this.#timeControl = msg.timeControl;
     this.#newGame();
-    this.#status = 'playing';
+    if (this.#status === 'waiting') this.#status = 'playing';
     this.#changed();
   }
 
   #event(msg) {
-    if (this.#status !== 'playing') return;
     const game = this.#game;
     if (!game) return this.#fail('protocol');
     const event = messageToEvent(msg, opposite(this.#myColor));
     if (msg.v <= game.v) {
-      // 重複收到同一個事件：忽略。同一個編號卻不一樣：雙方同時送出事件，要進入同步（第 7 節，里程碑 4）
-      return sameEvent(game.events[msg.v - 1], event) ? undefined : this.#fail('desync');
+      // 重複收到同一個事件：忽略。同一個編號卻不一樣：雙方同時送出事件，進入同步（第 7 節）
+      return sameEvent(game.events[msg.v - 1], event) ? undefined : this.#startSync();
     }
-    if (msg.v !== game.v + 1) return this.#fail('desync');   // 漏收
-    // 同意和棋、同意悔棋：自己要有還有效的請求
-    if (msg.type === 'ACCEPT_DRAW' && this.#offer.me === null) return this.#fail('desync');
-    if (msg.type === 'ACCEPT_UNDO' && this.#undo.me === null) return this.#fail('desync');
-    if (!game.apply(event)) return this.#fail('desync');      // 事件不合法
+    if (msg.v !== game.v + 1) return this.#startSync();   // 漏收
+    // 同意和棋、同意悔棋：自己要有還有效的請求，沒有就是兩邊對不上
+    if (msg.type === 'ACCEPT_DRAW' && this.#offer.me === null) return this.#startSync();
+    if (msg.type === 'ACCEPT_UNDO' && this.#undo.me === null) return this.#startSync();
+    if (!game.apply(event)) return this.#startSync();      // 事件不合法
     this.#afterEvent(event);
+    this.#changed();
+  }
+
+  /** 送出自己的 SYNC（整份事件紀錄），鎖住操作等對方的 SYNC */
+  #startSync() {
+    if (this.#syncing) return;
+    this.#syncing = { gameId: this.#gameId, events: this.#game.events };
+    this.#clearRequests();
+    this.#send({ type: 'SYNC', gameId: this.#gameId, events: this.#syncing.events, clock: null });
+    this.#changed();
+  }
+
+  /** 收到對方的 SYNC：自己還沒送過就先回送，然後合併。兩邊用一樣的兩份紀錄算，結果必定一樣 */
+  #peerSync(msg) {
+    if (this.#status !== 'playing' && this.#status !== 'disconnected') return;
+    if (!this.#game) return this.#fail('protocol');
+    if (!this.#syncing) this.#startSync();
+    const mine = this.#syncing;
+    this.#syncing = null;
+    const [host, guest] = this.#role === 'host' ? [mine, msg] : [msg, mine];
+    // 不同局：以房主的為準（新局只有房主能開；房主會先補送 GAME_START）
+    if (host.gameId !== this.#gameId) return this.#fail('protocol');
+    const events = host.gameId === guest.gameId ? mergeLogs(host.events, guest.events) : host.events;
+    let game;
+    try {
+      game = new Game({ events });
+    } catch {
+      return this.#fail('desync');   // 合併後不合法（例如雙方的程式版本不一樣）
+    }
+    const changed = !sameLog(game.events, this.#game.events);
+    const reconnected = this.#status === 'disconnected';
+    this.#game = game;
+    this.#status = 'playing';
+    this.#disconnectedAt = null;
+    this.#clearRequests();
+    this.#blocked = {};
+    this.#notice = changed ? 'resynced' : reconnected ? 'reconnected' : null;
     this.#changed();
   }
 
@@ -425,9 +562,9 @@ export class Session {
 
   #closed(link) {
     if (!this.#links.delete(link) || link !== this.#link) return;
-    if (this.#status === 'playing') {
-      this.#status = 'disconnected';
-      this.#clearRequests();
+    this.#link = null;
+    if (this.#status === 'playing' || this.#status === 'disconnected') {
+      this.#toDisconnected();
       this.#changed();
     } else if (this.#status === 'waiting') {   // 加入者還沒開局就斷了
       this.#status = 'error';
@@ -437,6 +574,14 @@ export class Session {
   }
 
   /* ─── 其他 ─── */
+
+  /** 連線斷了（或換成新的連線）：清掉請求、中止同步，記下斷線的時間（已經在斷線中就不改） */
+  #toDisconnected() {
+    if (this.#status === 'playing') this.#disconnectedAt = this.#now();
+    this.#status = 'disconnected';
+    this.#syncing = null;
+    this.#clearRequests();
+  }
 
   /** 自己產生的事件：送出去。e 是 null（不合法）時什麼都不做，回傳 false */
   #act(e) {
@@ -499,6 +644,7 @@ export class Session {
     if (this.#status === 'error' || this.#status === 'closed') return;
     this.#status = 'error';
     this.#error = code;
+    this.#syncing = null;
     this.#clearRequests();
     for (const link of this.#links.keys()) link.close(waitMs);
     this.#links.clear();
