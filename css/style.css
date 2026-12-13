@@ -187,11 +187,13 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 32px;
+  height: 34px;
+  min-width: 0;
   color: var(--muted);
   font-weight: 600;
 }
 .player .piece { width: 32px; height: 32px; flex: none; }
+.player .name { flex: none; white-space: nowrap; }
 .player.turn { color: var(--fg); }
 .player.turn::after {
   content: "輪到";
@@ -200,6 +202,33 @@ body {
   background: var(--accent);
   color: var(--accent-fg);
   font-size: 12px;
+  order: 2;   /* 排在對話泡泡前面 */
+}
+
+/* 名牌旁的對話泡泡：剛送出的聊天、表情，幾秒後收起來 */
+.bubble {
+  order: 3;
+  display: block;
+  min-width: 0;
+  max-width: 18em;
+  height: 32px;
+  padding: 0 12px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+  color: var(--fg);
+  font-weight: 400;
+  line-height: 30px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  animation: bubble-in 0.18s ease-out;
+}
+.bubble.has-emote { height: 34px; padding: 0; overflow: visible; border: 0; background: none; }
+.bubble .emote { display: block; width: 34px; height: 34px; }
+@keyframes bubble-in { from { opacity: 0; transform: scale(0.6); } }
+@media (prefers-reduced-motion: reduce) {
+  .bubble { animation: none; }
 }
 
 /* ═══ 棋盤 ═══ */
@@ -358,9 +387,19 @@ body {
   cursor: pointer;
 }
 .promo-cancel { min-height: 34px; margin-top: 10px; }
-.btn:hover, .promo-cancel:hover { border-color: var(--accent); }
+.btn:hover:not(:disabled), .promo-cancel:hover { border-color: var(--accent); }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+a.btn { display: inline-flex; align-items: center; text-decoration: none; }
 .btn:focus-visible, .promo-cancel:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .btn.primary { border-color: transparent; background: var(--accent); color: var(--accent-fg); font-weight: 600; }
+
+/* 對方的請求（同意、拒絕）、自己在等回應的請求、提示 */
+.requests { display: grid; gap: 8px; }
+.request { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+.request p { margin: 0; }
+.request.incoming { border-color: var(--accent); }
+.request.incoming p { font-weight: 600; }
+.request.pending p, .request.notice p { color: var(--muted); }
 
 .moves {
   max-height: 300px;
@@ -379,6 +418,71 @@ body {
 @media (max-width: 899px) and (orientation: portrait) {
   .moves { max-height: 168px; }
 }
+
+/* ═══ 聊天 ═══ */
+.chat { display: grid; gap: 8px; padding-top: 4px; border-top: 1px solid var(--line); }
+.chat .panel-title { margin-top: 8px; }
+.chat-log {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 64px;
+  max-height: 220px;
+  margin: 0;
+  padding: 8px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  list-style: none;
+}
+.chat-log li {
+  align-self: flex-start;
+  max-width: 85%;
+  padding: 3px 10px;
+  border-radius: 12px 12px 12px 4px;
+  background: var(--line);
+  overflow-wrap: anywhere;
+}
+.chat-log li.me { align-self: flex-end; border-radius: 12px 12px 4px 12px; background: var(--accent); color: var(--accent-fg); }
+.chat-log li.emote-msg { padding: 0; background: none; }
+.chat-log .emote { display: block; width: 34px; height: 34px; }
+.chat-log li.empty { align-self: stretch; max-width: none; padding: 2px; background: none; color: var(--muted); font-size: 14px; }
+
+.emotes { display: flex; flex-wrap: wrap; gap: 4px; }
+.emote-btn {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  cursor: pointer;
+}
+.emote-btn .emote { width: 34px; height: 34px; }
+.emote-btn:hover:not(:disabled) { border-color: var(--accent); }
+.emote-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.emote-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.chat-form { display: flex; gap: 8px; }
+.chat-form .field { flex: 1; min-width: 0; }
+
+/* ═══ 對話框（匯出 PGN） ═══ */
+.dialog {
+  width: min(560px, calc(100vw - 32px));
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+  color: var(--fg);
+}
+.dialog::backdrop { background: rgba(20, 18, 30, 0.5); }
+.dialog-box { display: grid; gap: 12px; margin: 0; padding: 18px; }
+.dialog h2 { margin: 0; font-size: 18px; }
+.dialog-lead { margin: 0; color: var(--muted); font-size: 14px; }
+.pgn-text { min-height: 11em; padding: 10px 12px; resize: vertical; font: 13px/1.5 ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace; }
 
 .sr-only {
   position: absolute;

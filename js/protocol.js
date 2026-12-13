@@ -2,13 +2,18 @@
 // 純函式，不碰 DOM 和網路，可以用 node --test 測。
 
 /** 協定版本：訊息格式一改就加 1。雙方不同時，版本舊的一方會被提示重新整理 */
-export const PROTO = 1;
+export const PROTO = 2;
 /** 程式版本，只放在 HELLO 裡方便除錯 */
-export const APP_VERSION = '0.2.0';
+export const APP_VERSION = '0.3.0';
 /** 房主的 peer id 前綴，避免跟別人的 PeerJS 專案撞名 */
 export const PEER_PREFIX = 'p2pchess-';
 /** 對方送來的訊息最多幾個字元。SYNC 會帶整份事件紀錄，留寬一點 */
 export const MAX_MESSAGE_LENGTH = 256 * 1024;
+
+/** 聊天一則最多幾個字（UTF-16 字元數，跟 <input maxlength> 算法一樣） */
+export const MAX_CHAT_LENGTH = 200;
+/** 快速表情的代號（圖在 pieces/emotes.js） */
+export const EMOTES = ['happy', 'surprised', 'thinking', 'crying', 'angry', 'love'];
 
 /* ─── 房間碼 ─── */
 
@@ -60,10 +65,11 @@ const optional = check => v => v === undefined || check(v);
 const UCI = text(/^[a-h][1-8][a-h][1-8][qrbn]?$/);
 const GAME_ID = text(/^[0-9a-f]{16}$/);
 const TOKEN = text(/^[0-9a-f]{32}$/);
+const CHAT_TEXT = v => typeof v === 'string' && v.length <= MAX_CHAT_LENGTH && v.trim() !== '';
 /** 時制：null 是不計時；{ initial, increment } 單位是毫秒（棋鐘在里程碑 5） */
 const TIME_CONTROL = nullOr(v => isObject(v) && int(1)(v.initial) && int(0)(v.increment));
 
-/** 每種訊息的欄位。會改變棋局的訊息（事件）帶 v、ply */
+/** 每種訊息的欄位。會改變棋局的訊息（事件）帶 v、ply；請求帶送出當下的 ply（第 7 節） */
 const FIELDS = {
   HELLO: {
     proto: int(1),
@@ -75,13 +81,27 @@ const FIELDS = {
   ROOM_FULL: {},
   GAME_START: { gameId: GAME_ID, color: oneOf('w', 'b'), timeControl: TIME_CONTROL, token: TOKEN },   // color：加入者執的顏色
   MOVE: { v: int(1), ply: int(1), uci: UCI, clock: nullOr(int(0)) },
+  OFFER_DRAW: { ply: int(0) },
+  ACCEPT_DRAW: { v: int(1), ply: int(0) },
+  DECLINE_DRAW: { ply: int(0) },
   CLAIM_DRAW: { v: int(1), ply: int(0), reason: oneOf('threefold', 'fifty') },
+  REQUEST_UNDO: { ply: int(1) },
+  ACCEPT_UNDO: { v: int(1), ply: int(0) },
+  DECLINE_UNDO: { ply: int(1) },
   RESIGN: { v: int(1), ply: int(0) },
+  REMATCH_OFFER: {},
+  REMATCH_ACCEPT: {},
+  CHAT: { text: optional(CHAT_TEXT), emote: optional(oneOf(...EMOTES)) },
   LEAVE: {},
 };
 
+/** 欄位之外的整則檢查 */
+const WHOLE = {
+  CHAT: m => (m.text === undefined) !== (m.emote === undefined),   // 文字和表情剛好帶一個
+};
+
 /** 事件：會改變棋局狀態、要加進事件紀錄的訊息 */
-export const EVENT_TYPES = new Set(['MOVE', 'CLAIM_DRAW', 'RESIGN']);
+export const EVENT_TYPES = new Set(['MOVE', 'ACCEPT_UNDO', 'ACCEPT_DRAW', 'CLAIM_DRAW', 'RESIGN']);
 
 /**
  * 對方送來的原始字串 → 驗證過的訊息物件，只留認得的欄位；格式不對回傳 null。
@@ -103,6 +123,7 @@ export function parseMessage(raw) {
     if (!check(value)) return null;
     if (value !== undefined) msg[name] = value;
   }
+  if (WHOLE[msg.type] && !WHOLE[msg.type](msg)) return null;
   if (msg.timeControl) msg.timeControl = { initial: msg.timeControl.initial, increment: msg.timeControl.increment };
   return msg;
 }

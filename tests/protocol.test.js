@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  PROTO, MAX_MESSAGE_LENGTH, newRoomCode, parseRoomCode, hostPeerId, newGameId, newToken,
+  PROTO, MAX_MESSAGE_LENGTH, MAX_CHAT_LENGTH, EVENT_TYPES, newRoomCode, parseRoomCode, hostPeerId, newGameId, newToken,
   parseMessage, eventToMessage, messageToEvent,
 } from '../js/protocol.js';
 
@@ -52,7 +52,7 @@ test('訊息驗證：格式不對一律丟掉', () => {
     '{"type":"MOVE","v":1,"ply":1,"uci":"e2e4","clock":-1}',
     '{"type":"CLAIM_DRAW","v":1,"ply":0,"reason":"bored"}',
     '{"type":"GAME_START","gameId":"xyz","color":"w","timeControl":null,"token":"00"}',
-    '{"type":"HELLO","proto":1,"app":"0.2.0","peerId":"<script>"}',
+    `{"type":"HELLO","proto":${PROTO},"app":"0.2.0","peerId":"<script>"}`,
   ];
   for (const raw of bad) assert.equal(parseMessage(raw), null, raw);
   assert.equal(parseMessage(123), null);
@@ -81,4 +81,30 @@ test('事件和訊息互轉：送出時拿掉 by、加上 v；收到時拿掉 v�
   assert.deepEqual(msg, { type: 'MOVE', v: 11, ply: 9, uci: 'b7a8q', clock: 183200 });
   assert.deepEqual(parseMessage(JSON.stringify(msg)), msg);
   assert.deepEqual(messageToEvent(msg, 'w'), event);
+});
+
+test('訊息驗證：提和、悔棋、再來一局', () => {
+  assert.deepEqual(parseMessage('{"type":"OFFER_DRAW","ply":0}'), { type: 'OFFER_DRAW', ply: 0 });
+  assert.deepEqual(parseMessage('{"type":"ACCEPT_UNDO","v":5,"ply":2}'), { type: 'ACCEPT_UNDO', v: 5, ply: 2 });
+  assert.deepEqual(parseMessage('{"type":"DECLINE_UNDO","ply":4}'), { type: 'DECLINE_UNDO', ply: 4 });
+  assert.deepEqual(parseMessage('{"type":"REMATCH_OFFER","x":1}'), { type: 'REMATCH_OFFER' });
+  assert.equal(parseMessage('{"type":"REQUEST_UNDO","ply":0}'), null, '還沒走過不能悔棋');
+  assert.equal(parseMessage('{"type":"ACCEPT_DRAW","ply":3}'), null, '事件要帶 v');
+  assert.ok(EVENT_TYPES.has('ACCEPT_DRAW') && EVENT_TYPES.has('ACCEPT_UNDO'), '同意和棋、同意悔棋是事件');
+  assert.ok(!EVENT_TYPES.has('OFFER_DRAW') && !EVENT_TYPES.has('REQUEST_UNDO'), '請求不是事件');
+});
+
+test('訊息驗證：聊天是 1～200 字的文字或認得的表情，剛好帶一種', () => {
+  assert.deepEqual(parseMessage('{"type":"CHAT","text":"<b>好棋</b>"}'), { type: 'CHAT', text: '<b>好棋</b>' }, '文字原樣保留，畫面用 textContent 顯示');
+  assert.deepEqual(parseMessage('{"type":"CHAT","emote":"love"}'), { type: 'CHAT', emote: 'love' });
+  assert.ok(parseMessage(JSON.stringify({ type: 'CHAT', text: '喵'.repeat(MAX_CHAT_LENGTH) })));
+  for (const bad of [
+    { type: 'CHAT' },
+    { type: 'CHAT', text: '   ' },
+    { type: 'CHAT', text: '喵'.repeat(MAX_CHAT_LENGTH + 1) },
+    { type: 'CHAT', emote: 'dance' },
+    { type: 'CHAT', emote: 'toString' },
+    { type: 'CHAT', text: 'hi', emote: 'happy' },
+    { type: 'CHAT', text: 42 },
+  ]) assert.equal(parseMessage(JSON.stringify(bad)), null, JSON.stringify(bad).slice(0, 60));
 });

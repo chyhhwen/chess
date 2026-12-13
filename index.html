@@ -94,25 +94,58 @@
 
 <main class="layout" id="game" hidden>
   <section class="board-area" aria-label="對局">
-    <div class="player" id="player-top"></div>
+    <div class="player" id="player-top"><svg class="piece" aria-hidden="true"><use></use></svg><span class="name"></span><span class="bubble" hidden></span></div>
     <div id="board"></div>
-    <div class="player" id="player-bottom"></div>
+    <div class="player" id="player-bottom"><svg class="piece" aria-hidden="true"><use></use></svg><span class="name"></span><span class="bubble" hidden></span></div>
   </section>
   <aside class="panel">
     <p class="status" id="status" aria-live="polite"></p>
     <p class="note" id="note" hidden></p>
+    <div class="requests" id="requests" aria-live="polite" hidden></div>
     <div class="actions" id="claim-row" hidden>
       <button type="button" class="btn primary" id="claim"></button>
+    </div>
+    <div class="actions" id="controls" hidden>
+      <button type="button" class="btn" id="draw">提和</button>
+      <button type="button" class="btn" id="undo">悔棋</button>
+      <button type="button" class="btn" id="resign">投降</button>
+    </div>
+    <div class="actions" id="after" hidden>
+      <button type="button" class="btn primary" id="rematch">再來一局</button>
     </div>
     <h2 class="panel-title">棋譜</h2>
     <ol class="moves" id="moves"></ol>
     <div class="actions">
+      <button type="button" class="btn" id="pgn">匯出 PGN</button>
       <button type="button" class="btn" id="flip">翻轉棋盤</button>
       <button type="button" class="btn" id="new">新局</button>
       <button type="button" class="btn" id="leave">離開</button>
     </div>
+    <section class="chat" id="chat" aria-labelledby="chat-title" hidden>
+      <h2 class="panel-title" id="chat-title">聊天</h2>
+      <ol class="chat-log" id="chat-log" role="log" aria-label="聊天紀錄"></ol>
+      <div class="emotes" id="emotes" role="group" aria-label="快速表情"></div>
+      <form class="chat-form" id="chat-form">
+        <input class="field" id="chat-input" autocomplete="off" enterkeyhint="send" aria-label="聊天訊息">
+        <button type="submit" class="btn">送出</button>
+      </form>
+    </section>
   </aside>
 </main>
+
+<dialog class="dialog" id="pgn-dialog" aria-labelledby="pgn-title">
+  <form method="dialog" class="dialog-box">
+    <h2 id="pgn-title">匯出 PGN</h2>
+    <p class="dialog-lead">PGN 是通用的棋譜格式，可以貼到 lichess、chess.com 或其他棋譜軟體。裡面只有棋步、日期和網站網址，沒有個人資料。</p>
+    <textarea class="field pgn-text" id="pgn-text" rows="9" readonly spellcheck="false" aria-label="PGN 棋譜"></textarea>
+    <div class="actions">
+      <button type="button" class="btn primary" id="pgn-copy" autofocus>複製</button>
+      <button type="button" class="btn" id="pgn-download">下載 .pgn</button>
+      <a class="btn" id="pgn-lichess" target="_blank" rel="noopener noreferrer">到 lichess 分析</a>
+      <button class="btn" value="close">關閉</button>
+    </div>
+  </form>
+</dialog>
 <noscript><p class="noscript">這個網頁需要 JavaScript 才能下棋。</p></noscript>
 </body>
 </html>

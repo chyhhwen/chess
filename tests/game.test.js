@@ -149,3 +149,111 @@ test('不認得的事件、結束後的事件都不收', () => {
   assert.equal(g.apply({ type: 'RESIGN', ply: 0, by: 'b' }), false, '已經結束了');
   assert.equal(g.v, 1);
 });
+
+test('悔棋：輪到對方時退 1 步，輪到自己時退 2 步', () => {
+  const g = new Game();
+  assert.equal(g.undoTarget('w'), null, '還沒走過');
+  assert.equal(g.acceptUndo('w'), null);
+  play(g, 'e2e4');
+  assert.equal(g.undoTarget('w'), 0, '白方剛走，輪到黑方：收回 1 步');
+  assert.equal(g.undoTarget('b'), null, '黑方還沒走過');
+  play(g, 'e7e5');
+  assert.equal(g.undoTarget('w'), 0, '輪到白方：連黑方那步一起收回');
+  assert.equal(g.undoTarget('b'), 1);
+  assert.deepEqual(g.acceptUndo('w'), { type: 'ACCEPT_UNDO', ply: 0, by: 'b' }, '同意的是另一方');
+  assert.equal(g.ply, 0);
+  assert.equal(g.v, 3, '悔棋也是一個事件，事件數只增不減');
+  assert.equal(g.fen, START_FEN);
+  assert.equal(g.turn, 'w');
+  assert.deepEqual(g.history(), []);
+  assert.equal(g.lastMove, null);
+  assert.deepEqual(g.move('d2d4'), { type: 'MOVE', ply: 1, uci: 'd2d4', clock: null, by: 'w' }, '悔棋後 ply 接著退回的地方算');
+});
+
+test('悔棋後重走：最後一步、重複局面的次數都跟著退回', () => {
+  const g = new Game();
+  play(g, ...KNIGHTS_DANCE, ...KNIGHTS_DANCE);
+  assert.equal(g.claimable(), 'threefold');
+  g.acceptUndo('b');
+  assert.equal(g.ply, 7);
+  assert.equal(g.claimable(), null, '退回後起始局面只出現過 2 次');
+  assert.deepEqual(g.lastMove, { from: 'f3', to: 'g1' });
+  assert.deepEqual(g.history(), ['Nf3', 'Nf6', 'Ng1', 'Ng8', 'Nf3', 'Nf6', 'Ng1']);
+  play(g, 'f6g8');
+  assert.equal(g.claimable(), 'threefold');
+});
+
+test('收到的悔棋要檢查退到哪一步、誰同意', () => {
+  const g = new Game();
+  assert.equal(g.apply({ type: 'ACCEPT_UNDO', ply: 0, by: 'b' }), false, '還沒有棋可以悔');
+  play(g, 'e2e4', 'e7e5');
+  assert.equal(g.apply({ type: 'ACCEPT_UNDO', ply: 0, by: 'w' }), false, '黑方要求（輪到白方）只能退 1 步');
+  assert.equal(g.apply({ type: 'ACCEPT_UNDO', ply: 1, by: 'b' }), false, '白方要求（輪到白方）要退 2 步');
+  assert.equal(g.apply({ type: 'ACCEPT_UNDO', ply: 1, by: 'x' }), false);
+  assert.equal(g.apply({ type: 'ACCEPT_UNDO', ply: 1, by: 'w' }), true);
+  assert.deepEqual(g.history(), ['e4']);
+  g.resign('b');
+  assert.equal(g.acceptUndo('w'), null, '結束後不能悔棋');
+});
+
+test('同意和棋：ply 要對，哪一方同意都可以', () => {
+  const g = new Game();
+  play(g, 'e2e4');
+  assert.equal(g.apply({ type: 'ACCEPT_DRAW', ply: 0, by: 'b' }), false, 'ply 不對');
+  assert.equal(g.apply({ type: 'ACCEPT_DRAW', ply: 1, by: 'x' }), false);
+  assert.deepEqual(g.acceptDraw('w'), { type: 'ACCEPT_DRAW', ply: 1, by: 'w' });
+  assert.deepEqual(g.result, { winner: null, reason: 'agreement' });
+  assert.equal(g.acceptDraw('b'), null, '已經結束了');
+});
+
+test('含悔棋、同意和棋的紀錄也能重播', () => {
+  const g = new Game();
+  play(g, 'e2e4', 'e7e5');
+  g.acceptUndo('b');
+  play(g, 'c7c5');
+  g.acceptDraw('b');
+  const copy = new Game({ events: g.events });
+  assert.equal(copy.v, 5);
+  assert.equal(copy.fen, g.fen);
+  assert.deepEqual(copy.history(), ['e4', 'c5']);
+  assert.deepEqual(copy.result, { winner: null, reason: 'agreement' });
+});
+
+test('匯出 PGN：七個標準標籤、棋步編號、結果記號', () => {
+  const g = new Game();
+  play(g, 'f2f3', 'e7e5', 'g2g4', 'd8h4');
+  const tags = { event: 'P2P Chess', site: 'https://example.com/chess/', date: '2026.12.13', white: '白方', black: 'Bob "\\B"' };
+  assert.equal(g.pgn(tags), [
+    '[Event "P2P Chess"]',
+    '[Site "https://example.com/chess/"]',
+    '[Date "2026.12.13"]',
+    '[Round "-"]',
+    '[White "白方"]',
+    '[Black "Bob \\"\\\\B\\""]',
+    '[Result "0-1"]',
+    '',
+    '1. f3 e5 2. g4 Qh4# 0-1',
+    '',
+  ].join('\n'));
+});
+
+test('PGN：還沒結束是 *、和棋是 1/2-1/2；長棋譜每行不超過 79 字', () => {
+  const g = new Game();
+  assert.match(g.pgn(), /\[Date "\?\?\?\?\.\?\?\.\?\?"\][\s\S]*\[Result "\*"\]\n\n\*\n$/);
+  play(g, 'e2e4', 'e7e5', 'g1f3', 'b8c6', 'f1b5', 'a7a6', 'b5a4', 'g8f6', 'e1g1', 'f8e7',
+    'f1e1', 'b7b5', 'a4b3', 'd7d6', 'c2c3', 'e8g8', 'h2h3', 'c6b8', 'd2d4', 'b8d7');
+  g.acceptDraw('w');
+  const moves = g.pgn().split('\n\n')[1].trimEnd().split('\n');
+  assert.ok(moves.length > 1, '要換行');
+  for (const line of moves) assert.ok(line.length <= 79, `太長：${line}`);
+  assert.equal(moves.join(' '), '1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 4. Ba4 Nf6 5. O-O Be7 6. Re1 b5 7. Bb3 d6 8. c3 O-O 9. h3 Nb8 10. d4 Nbd7 1/2-1/2');
+});
+
+test('PGN：不是從標準開局開始的話，附上 SetUp、FEN，黑方先走寫成 40...', () => {
+  const fen = '8/8/8/8/8/2k5/8/K6R b - - 0 40';
+  const g = new Game({ fen });
+  play(g, 'c3b3');
+  const pgn = g.pgn();
+  assert.match(pgn, /\[SetUp "1"\]\n\[FEN "8\/8\/8\/8\/8\/2k5\/8\/K6R b - - 0 40"\]/);
+  assert.match(pgn, /\n\n40\.\.\. Kb3 \*\n$/);
+});

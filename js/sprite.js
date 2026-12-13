@@ -111,6 +111,21 @@ export function standaloneSvg(layers, pal) {
 }
 
 /**
+ * 圖示用的 SVG 圖庫：跟 symbolSheet 一樣每個造型、每種調色盤一個 <symbol>，
+ * 但每張圖保留原本的座標、不重新置中，viewBox 固定是 box = [x, y, 寬, 高]（例如表情的臉每張都在同一個位置）
+ */
+export function iconSheet(shapes, palettes, { prefix = 'icon', box }) {
+  const viewBox = box.join(' ');
+  let out = '';
+  for (const [k, layers] of Object.entries(shapes)) {
+    for (const [p, pal] of Object.entries(palettes)) {
+      out += `<symbol id="${prefix}-${p}${k}" viewBox="${viewBox}" shape-rendering="crispEdges">${paths(rasterize(layers, pal))}</symbol>`;
+    }
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges" aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">${out}</svg>`;
+}
+
+/**
  * 做一張 SVG 圖庫：每個造型、每種調色盤各一個 <symbol>，id 是 `${prefix}-${調色盤}${造型}`。
  * 所有 symbol 共用同一個正方形 viewBox（比例一致），每張圖水平置中、腳底對齊同一條線。
  */

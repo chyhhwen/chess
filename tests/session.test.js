@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Session } from '../js/session.js';
-import { PROTO, parseMessage } from '../js/protocol.js';
+import { Session, CHAT_LIMIT } from '../js/session.js';
+import { PROTO, MAX_CHAT_LENGTH, parseMessage } from '../js/protocol.js';
 
 /**
  * 假的網路：訊息先排進佇列，flush() 時才依序送到，送之前跟真的一樣經過 JSON 和 parseMessage。
@@ -10,6 +10,7 @@ import { PROTO, parseMessage } from '../js/protocol.js';
 function network() {
   const queue = [];
   const flush = () => { while (queue.length) queue.shift()(); };
+  const step = () => { if (queue.length) queue.shift()(); };   // 只送到一則
   function pair() {
     const ends = [0, 1].map(() => ({ open: true, onMessage: () => {}, onClose: () => {}, sent: [] }));
     const make = (me, other) => ({
@@ -40,10 +41,12 @@ function network() {
     });
     return [make(ends[0], ends[1]), make(ends[1], ends[0])];
   }
-  return { pair, flush };
+  return { pair, flush, step };
 }
 
 const fixed = value => n => new Uint8Array(n).fill(value);
+/** 每次給不一樣的亂數，再來一局的 gameId 才會不同 */
+const counting = () => { let i = 0; return n => Uint8Array.from({ length: n }, () => i++ & 255); };
 
 /** 房主和加入者連好、開好局 */
 function setup({ color = 'w', rand = fixed(1) } = {}) {
@@ -291,4 +294,362 @@ test('onChange 在狀態改變時呼叫', () => {
   net.flush();
   host.move('e2e4');
   assert.deepEqual(seen, ['playing', 'playing']);
+});
+
+/** 輪流走：輪到誰就由誰走，每步都送到對方 */
+function play({ net, host, guest }, ...ucis) {
+  for (const u of ucis) {
+    assert.ok((host.canMove ? host : guest).move(u), `走不了 ${u}`);
+    net.flush();
+  }
+}
+
+const NONE = { me: false, peer: false };
+
+test('提和：對方同意就和棋，同意和棋是事件', () => {
+  const t = setup();
+  const { net, host, guest, hostEnd, guestEnd } = t;
+  play(t, 'e2e4');
+  assert.equal(guest.canOfferDraw, true);
+  assert.equal(guest.offerDraw(), true);
+  assert.deepEqual(guestEnd.sent.at(-1), { type: 'OFFER_DRAW', ply: 1 });
+  assert.deepEqual(guest.requests.draw, { me: true, peer: false });
+  assert.equal(guest.canOfferDraw, false, '已經提了');
+  net.flush();
+  assert.deepEqual(host.requests.draw, { me: false, peer: true });
+  assert.equal(host.canOfferDraw, false, '要先回應對方的提和');
+  assert.equal(host.acceptDraw(), true);
+  assert.deepEqual(hostEnd.sent.at(-1), { type: 'ACCEPT_DRAW', v: 2, ply: 1 });
+  net.flush();
+  for (const s of [host, guest]) {
+    assert.deepEqual(s.game.result, { winner: null, reason: 'agreement' });
+    assert.deepEqual(s.requests.draw, NONE);
+  }
+  assert.deepEqual(guest.game.events, host.game.events);
+});
+
+test('提和被拒絕：提和方看到提示，棋局有新的事件之前不能再提', () => {
+  const t = setup();
+  const { net, host, guest } = t;
+  play(t, 'e2e4');
+  guest.offerDraw();
+  net.flush();
+  assert.equal(host.declineDraw(), true);
+  assert.deepEqual(host.requests.draw, NONE);
+  net.flush();
+  assert.equal(guest.notice, 'draw-declined');
+  assert.deepEqual(guest.requests.draw, NONE);
+  assert.equal(guest.canOfferDraw, false, '同一個局面不能馬上再提');
+  assert.equal(guest.offerDraw(), false);
+  play(t, 'e7e5');
+  assert.equal(guest.notice, null, '有新的事件，提示就清掉');
+  assert.equal(guest.canOfferDraw, true);
+});
+
+test('提和：被提和的一方走子就失效，提和方自己走子不影響', () => {
+  const t = setup();
+  const { host, guest } = t;
+  assert.equal(host.offerDraw(), true, '白方提和後再走');
+  play(t, 'e2e4');
+  assert.equal(host.requests.draw.me, true, '提和方自己走子，提和還在');
+  assert.equal(guest.requests.draw.peer, true);
+  play(t, 'e7e5');                                    // 黑方不理、直接走：等於拒絕
+  assert.deepEqual(host.requests.draw, NONE);
+  assert.deepEqual(guest.requests.draw, NONE);
+  assert.equal(host.notice, null, '走子失效不算拒絕，沒有提示');
+  assert.equal(host.canOfferDraw, true);
+});
+
+test('提和：對方提和時自己按提和，就是同意', () => {
+  const t = setup();
+  const { net, host, guest } = t;
+  play(t, 'e2e4');
+  guest.offerDraw();
+  net.flush();
+  assert.equal(host.offerDraw(), true);
+  net.flush();
+  assert.deepEqual(guest.game.result, { winner: null, reason: 'agreement' });
+});
+
+test('雙方同時提和：房主直接同意，加入者等著收，兩邊的紀錄一樣', () => {
+  const t = setup();
+  const { net, host, guest } = t;
+  play(t, 'e2e4');
+  host.offerDraw();
+  guest.offerDraw();                                  // 兩則提和在路上交錯
+  net.step();                                         // 加入者先收到房主的提和
+  assert.deepEqual(guest.requests.draw, { me: true, peer: true });
+  assert.equal(guest.acceptDraw(), false, '加入者要等房主的 ACCEPT_DRAW，自己同意的話兩個事件會撞在一起');
+  net.flush();
+  for (const s of [host, guest]) assert.deepEqual(s.game.result, { winner: null, reason: 'agreement' });
+  assert.deepEqual(guest.game.events, host.game.events);
+  assert.equal(host.game.events.at(-1).by, host.myColor, '用的是房主的 ACCEPT_DRAW');
+});
+
+test('沒有提和卻收到同意和棋：不同步', () => {
+  const t = setup();
+  const { net, host, guestEnd } = t;
+  play(t, 'e2e4');
+  guestEnd.send({ type: 'ACCEPT_DRAW', v: 2, ply: 1 });   // 繞過 session 直接送
+  net.flush();
+  assert.equal(host.status, 'error');
+  assert.equal(host.error, 'desync');
+});
+
+test('對方被拒絕後馬上又提和：收到的一方也會擋下來', () => {
+  const t = setup();
+  const { net, host, guest, guestEnd } = t;
+  play(t, 'e2e4');
+  guest.offerDraw();
+  net.flush();
+  host.declineDraw();
+  net.flush();
+  guestEnd.send({ type: 'OFFER_DRAW', ply: 1 });          // 繞過自己這邊的限制直接送
+  net.flush();
+  assert.deepEqual(host.requests.draw, NONE);
+});
+
+test('悔棋：對方同意就退回，要求的一方看到提示', () => {
+  const t = setup();
+  const { net, host, guest, hostEnd } = t;
+  assert.equal(host.canRequestUndo, false, '還沒走過');
+  play(t, 'e2e4');
+  assert.equal(guest.canRequestUndo, false, '黑方還沒走過');
+  assert.equal(host.requestUndo(), true);
+  assert.deepEqual(hostEnd.sent.at(-1), { type: 'REQUEST_UNDO', ply: 1 });
+  assert.equal(host.canRequestUndo, false, '已經要求了');
+  net.flush();
+  assert.deepEqual(guest.requests.undo, { me: false, peer: true });
+  assert.equal(guest.undoSteps, 1, '輪到黑方時白方要求：收回 1 步');
+  assert.equal(guest.acceptUndo(), true);
+  net.flush();
+  for (const s of [host, guest]) {
+    assert.equal(s.game.ply, 0);
+    assert.deepEqual(s.requests.undo, NONE);
+  }
+  assert.deepEqual(guest.game.events, host.game.events);
+  assert.equal(host.notice, 'undo-accepted');
+  assert.equal(guest.notice, null);
+  assert.equal(host.canMove, true, '退回後輪到白方重走');
+});
+
+test('悔棋：輪到自己時要求，連對方剛走的那步一起退', () => {
+  const t = setup();
+  const { net, host, guest } = t;
+  play(t, 'e2e4', 'e7e5');
+  host.requestUndo();
+  net.flush();
+  assert.equal(guest.undoSteps, 2);
+  guest.acceptUndo();
+  net.flush();
+  assert.equal(host.game.ply, 0);
+  assert.equal(guest.game.ply, 0);
+  assert.equal(host.game.v, 3);
+});
+
+test('悔棋被拒絕後不能馬上再要求；有人走子，請求就失效', () => {
+  const t = setup();
+  const { net, host, guest } = t;
+  play(t, 'e2e4');
+  host.requestUndo();
+  net.flush();
+  assert.equal(guest.declineUndo(), true);
+  net.flush();
+  assert.equal(host.notice, 'undo-declined');
+  assert.equal(host.canRequestUndo, false);
+  play(t, 'e7e5');
+  assert.equal(host.canRequestUndo, true, '有新的事件之後可以再要求');
+  assert.equal(guest.requestUndo(), true);
+  net.flush();
+  assert.equal(host.requests.undo.peer, true);
+  play(t, 'g1f3');                                    // 白方不理、直接走
+  assert.deepEqual(host.requests.undo, NONE);
+  assert.deepEqual(guest.requests.undo, NONE);
+});
+
+test('雙方同時要求悔棋：留下房主的請求，加入者取消自己的', () => {
+  const t = setup();
+  const { net, host, guest } = t;
+  play(t, 'e2e4', 'e7e5');
+  host.requestUndo();                                 // 輪到白方：退 2 步
+  guest.requestUndo();                                // 黑方：退 1 步
+  net.flush();
+  assert.deepEqual(host.requests.undo, { me: true, peer: false });
+  assert.deepEqual(guest.requests.undo, { me: false, peer: true });
+  assert.equal(guest.undoSteps, 2);
+  guest.acceptUndo();
+  net.flush();
+  assert.equal(host.game.ply, 0);
+  assert.deepEqual(guest.game.events, host.game.events);
+});
+
+test('過期的請求直接忽略：對方還沒收到就已經走了', () => {
+  const t = setup();
+  const { net, host, guest } = t;
+  play(t, 'e2e4');
+  host.offerDraw();
+  host.requestUndo();
+  guest.move('e7e5');                                 // 黑方還沒收到提和、悔棋就走了
+  net.flush();
+  for (const s of [host, guest]) {
+    assert.deepEqual(s.requests.draw, NONE);
+    assert.deepEqual(s.requests.undo, NONE);
+  }
+  assert.equal(host.game.ply, 2);
+  assert.equal(host.status, 'playing');
+});
+
+test('投降：不必輪到自己，雙方都看到結果', () => {
+  const t = setup();
+  const { net, host, guest } = t;
+  play(t, 'e2e4');
+  assert.equal(host.resign(), true, '輪到黑方時白方也能投降');
+  net.flush();
+  for (const s of [host, guest]) assert.deepEqual(s.game.result, { winner: 'b', reason: 'resign' });
+  assert.equal(host.canResign, false);
+  assert.equal(host.resign(), false);
+  assert.equal(guest.canOfferDraw, false, '結束後不能提和');
+});
+
+test('再來一局：一方提出、另一方同意後由房主開新局，顏色互換、聊天留著', () => {
+  const t = setup({ rand: counting() });
+  const { net, host, guest, hostEnd } = t;
+  guest.sendChat('再一局？');
+  net.flush();
+  assert.equal(host.canRematch, false, '還沒結束');
+  host.resign();
+  net.flush();
+  const oldGameId = host.gameId;
+  assert.equal(guest.rematch(), true);
+  net.flush();
+  assert.deepEqual(host.requests.rematch, { me: false, peer: true });
+  assert.deepEqual(guest.requests.rematch, { me: true, peer: false });
+  assert.equal(guest.canRematch, false, '已經提了');
+  assert.equal(host.rematch(), true, '對方提了，按下去就是同意');
+  assert.equal(hostEnd.sent.at(-1).type, 'GAME_START', '房主同意時直接開局，不必送 REMATCH_ACCEPT');
+  net.flush();
+  for (const s of [host, guest]) {
+    assert.equal(s.status, 'playing');
+    assert.equal(s.game.v, 0);
+    assert.deepEqual(s.requests.rematch, NONE);
+    assert.equal(s.chat.length, 1, '聊天留著');
+  }
+  assert.equal(host.myColor, 'b');
+  assert.equal(guest.myColor, 'w');
+  assert.notEqual(host.gameId, oldGameId);
+  assert.equal(guest.gameId, host.gameId);
+  assert.equal(guest.token, host.token, 'token 整個房間都一樣');
+  assert.equal(guest.canMove, true, '換加入者執白先走');
+});
+
+test('再來一局：房主先提、加入者同意', () => {
+  const t = setup({ rand: counting() });
+  const { net, host, guest, guestEnd } = t;
+  host.resign();
+  net.flush();
+  host.rematch();
+  net.flush();
+  assert.equal(guest.rematch(), true);
+  assert.equal(guestEnd.sent.at(-1).type, 'REMATCH_ACCEPT');
+  net.flush();
+  assert.equal(guest.game.v, 0);
+  assert.equal(guest.myColor, 'w');
+});
+
+test('再來一局：雙方同時提出，房主直接開新局', () => {
+  const t = setup({ rand: counting() });
+  const { net, host, guest } = t;
+  host.resign();
+  net.flush();
+  host.rematch();
+  guest.rematch();
+  net.flush();
+  assert.equal(host.game.v, 0);
+  assert.equal(guest.game.v, 0);
+  assert.equal(guest.gameId, host.gameId);
+  assert.equal(host.myColor, 'b');
+  assert.equal(guest.myColor, 'w');
+});
+
+test('加入者沒有同意再來一局就收到 GAME_START：協定錯誤', () => {
+  const t = setup({ rand: counting() });
+  const { net, host, guest, hostEnd } = t;
+  host.resign();
+  net.flush();
+  hostEnd.send({ type: 'GAME_START', gameId: 'ab'.repeat(8), color: 'w', timeControl: null, token: host.token });
+  net.flush();
+  assert.equal(guest.status, 'error');
+  assert.equal(guest.error, 'protocol');
+});
+
+test('對手離開後不能再來一局，請求也都取消', () => {
+  const t = setup();
+  const { net, host, guest } = t;
+  host.resign();
+  net.flush();
+  guest.rematch();
+  net.flush();
+  assert.equal(host.requests.rematch.peer, true);
+  guest.leave();
+  net.flush();
+  assert.equal(host.status, 'left');
+  assert.equal(host.canRematch, false);
+  assert.deepEqual(host.requests.rematch, NONE);
+});
+
+test('斷線時所有請求取消', () => {
+  const t = setup();
+  const { net, host, guest, guestEnd } = t;
+  play(t, 'e2e4');
+  guest.offerDraw();
+  net.flush();
+  assert.equal(host.requests.draw.peer, true);
+  guestEnd.close();
+  net.flush();
+  assert.equal(host.status, 'disconnected');
+  assert.deepEqual(host.requests.draw, NONE);
+  assert.equal(host.canOfferDraw, false);
+  assert.equal(host.canChat, false);
+});
+
+test('聊天：文字和表情兩邊都看得到，記下是誰、執哪一色送的', () => {
+  const t = setup();
+  const { net, host, guest, hostEnd } = t;
+  assert.equal(host.sendChat('  你好 <b>  '), true);
+  assert.deepEqual(hostEnd.sent.at(-1), { type: 'CHAT', text: '你好 <b>' });
+  assert.equal(guest.sendEmote('love'), true);
+  net.flush();
+  const strip = list => list.map(({ id, ...m }) => m);
+  assert.deepEqual(strip(host.chat), [
+    { from: 'me', color: 'w', text: '你好 <b>' },
+    { from: 'peer', color: 'b', emote: 'love' },
+  ]);
+  assert.deepEqual(strip(guest.chat), [
+    { from: 'me', color: 'b', emote: 'love' },
+    { from: 'peer', color: 'w', text: '你好 <b>' },
+  ]);
+  const ids = host.chat.map(m => m.id);
+  assert.ok(ids[1] > ids[0], 'id 遞增，畫面用來找新的訊息');
+});
+
+test('聊天：空白、太長、不認得的表情都不送；斷線後不能聊，紀錄還在', () => {
+  const t = setup();
+  const { net, host, hostEnd, guestEnd } = t;
+  const before = hostEnd.sent.length;
+  assert.equal(host.sendChat('   '), false);
+  assert.equal(host.sendChat('喵'.repeat(MAX_CHAT_LENGTH + 1)), false);
+  assert.equal(host.sendEmote('dance'), false);
+  assert.equal(hostEnd.sent.length, before);
+  assert.equal(host.sendChat('喵'.repeat(MAX_CHAT_LENGTH)), true);
+  guestEnd.close();
+  net.flush();
+  assert.equal(host.sendChat('還在嗎'), false);
+  assert.equal(host.chat.length, 1);
+});
+
+test(`聊天紀錄最多留 ${CHAT_LIMIT} 則`, () => {
+  const { host } = setup();
+  for (let i = 0; i < CHAT_LIMIT + 5; i++) host.sendChat(`#${i}`);
+  assert.equal(host.chat.length, CHAT_LIMIT);
+  assert.equal(host.chat[0].text, '#5');
 });

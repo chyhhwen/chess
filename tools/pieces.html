@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>貓貓棋子預覽</title>
+<title>貓貓棋子、表情預覽</title>
 <link rel="icon" href="data:,">
 <style>
   :root { --light: #efe4d0; --dark: #a596c4; }
@@ -19,6 +19,12 @@
   .board { display: grid; grid-template-columns: repeat(8, 44px); width: max-content; }
   .board .sq.l { background: var(--light); }
   .board .sq.d { background: var(--dark); }
+  .emotes { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; padding: 8px; border-radius: 8px; }
+  .emotes figure { margin: 0; text-align: center; }
+  .emotes svg { display: block; shape-rendering: crispEdges; }
+  .emotes.zoom svg { width: 102px; height: 102px; background: var(--light); border-radius: 6px; }
+  .emotes.real svg { width: 34px; height: 34px; }
+  .emotes.night { background: #26252e; color: #ece9f2; }
 </style>
 </head>
 <body>
@@ -29,11 +35,26 @@
 <div class="row small" id="small"></div>
 <h2>開局</h2>
 <div class="board" id="board"></div>
+<h2>聊天表情（放大 6 倍；白貓、黑貓）</h2>
+<div class="emotes zoom" id="emote-zoom"></div>
+<h2>聊天表情實際大小（34px），淺色、深色背景</h2>
+<div class="emotes real" id="emote-light"></div>
+<div class="emotes real night" id="emote-dark"></div>
 <script type="module">
   import { PIECES, PALETTES } from '../pieces/cats.js';
-  import { symbolSheet } from '../js/sprite.js';
+  import { EMOTES, EMOTE_PALETTES, EMOTE_BOX } from '../pieces/emotes.js';
+  import { EMOTE_NAMES } from '../js/chat.js';
+  import { symbolSheet, iconSheet } from '../js/sprite.js';
 
   document.body.insertAdjacentHTML('afterbegin', symbolSheet(PIECES, PALETTES, { prefix: 'cat' }));
+  document.body.insertAdjacentHTML('afterbegin', iconSheet(EMOTES, EMOTE_PALETTES, { prefix: 'emote', box: EMOTE_BOX }));
+  const emote = id => `<svg role="img"><use href="#emote-${id}"></use></svg>`;
+  const emoteIds = ['w', 'b'].flatMap(c => Object.keys(EMOTES).map(k => [c, k]));
+  document.getElementById('emote-zoom').innerHTML =
+    emoteIds.map(([c, k]) => `<figure>${emote(c + k)}<figcaption>${EMOTE_NAMES[k]}</figcaption></figure>`).join('');
+  for (const id of ['emote-light', 'emote-dark']) {
+    document.getElementById(id).innerHTML = emoteIds.map(([c, k]) => emote(c + k)).join('');
+  }
   const use = id => `<svg><use href="#cat-${id}"></use></svg>`;
   const order = ['k', 'q', 'r', 'b', 'n', 'p'];
   for (const c of ['w', 'b']) {

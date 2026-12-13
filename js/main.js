@@ -1,9 +1,11 @@
 // 進入點：大廳、等待對手、連線中、錯誤提示、對局（畫面流程見架構文件第 11 節）。
-// 本機對下直接用 Game；線上對局用 Session（協定）＋ net.js（PeerJS）。
+// 本機對下直接用 Game；線上對局用 Session（協定）＋ net.js（PeerJS）；聊天的畫面在 chat.js。
 import { Game, opposite } from './game.js';
 import { Board, SIDE_NAMES } from './board.js';
-import { symbolSheet, standaloneSvg } from './sprite.js';
+import { symbolSheet, standaloneSvg, iconSheet } from './sprite.js';
 import { PIECES, PALETTES } from '../pieces/cats.js';
+import { EMOTES, EMOTE_PALETTES, EMOTE_BOX } from '../pieces/emotes.js';
+import { ChatView } from './chat.js';
 import { newRoomCode, parseRoomCode, hostPeerId } from './protocol.js';
 import { Session, GRACE_MS } from './session.js';
 import { hostRoom, joinRoom } from './net.js';
@@ -18,6 +20,7 @@ const RESULT_TEXT = {
   seventyfive: () => '連續 75 回合沒有吃子或動兵，自動和棋',
   threefold: () => '同一局面出現三次，要求和棋成立',
   fifty: () => '連續 50 回合沒有吃子或動兵，要求和棋成立',
+  agreement: () => '雙方同意和棋',
 };
 /** 線上對局分出勝負時改用「你」「對手」稱呼：[自己贏, 自己輸]；和棋跟本機一樣 */
 const ONLINE_RESULT = {
@@ -25,6 +28,12 @@ const ONLINE_RESULT = {
   resign: ['對手投降，你贏了', '你投降了，對手贏了'],
 };
 const CLAIM_TEXT = { threefold: '三次重複局面', fifty: '50 回合規則' };
+/** Session.notice → 提示文字 */
+const NOTICES = {
+  'draw-declined': '對手拒絕了和棋。',
+  'undo-declined': '對手拒絕了悔棋。',
+  'undo-accepted': '對手同意悔棋，輪到你重走。',
+};
 
 /** 錯誤代碼（net.js 的 NetError、Session.error）→ [標題, 說明, 按鈕] */
 const ERRORS = {
@@ -55,8 +64,14 @@ let retry = null;           // 錯誤畫面「再試一次」要做的事
 let flow = new AbortController();   // 換畫面時中止還在連線的流程
 let orientation = 'w';
 let copyTimer = null;
+let shownGameId = null;     // 畫面上這一局的 gameId：變了就是開了新局（再來一局）
+let gameDate = new Date();  // 這一局開始的時間（PGN 的 Date、下載的檔名）
+let pgnFile = '';           // 匯出對話框裡那份 PGN 的檔名（對話框開著時對手同意再來一局，也還是舊的那局）
+let boardKey = '';          // 棋盤上次畫的狀態：沒變就不重畫（聊天、請求也會觸發 render，重畫會關掉升變選單）
+let requestsKey = '';
 
 document.body.insertAdjacentHTML('afterbegin', symbolSheet(PIECES, PALETTES, { prefix: 'cat' }));
+document.body.insertAdjacentHTML('afterbegin', iconSheet(EMOTES, EMOTE_PALETTES, { prefix: 'emote', box: EMOTE_BOX }));
 setFavicon();
 
 const board = new Board($('#board'), {
@@ -66,6 +81,14 @@ const board = new Board($('#board'), {
     else localGame.move(uci);
     render();
   },
+});
+
+const chat = new ChatView({
+  log: $('#chat-log'),
+  form: $('#chat-form'),
+  emotes: $('#emotes'),
+  onText: text => !!session?.sendChat(text),
+  onEmote: emote => session?.sendEmote(emote),
 });
 
 /* ─── 大廳 ─── */
@@ -125,14 +148,78 @@ $('#claim').addEventListener('click', () => {
   else localGame.claimDraw();
   render();
 });
+$('#draw').addEventListener('click', () => {
+  if (mode === 'online') session?.offerDraw();
+  else if (confirm('雙方同意和棋？')) localGame.acceptDraw(localGame.turn);
+  render();
+});
+$('#undo').addEventListener('click', () => {
+  if (mode === 'online') session?.requestUndo();
+  else localGame.acceptUndo(opposite(localGame.turn));   // 本機：收回上一步
+  render();
+});
+$('#resign').addEventListener('click', () => {
+  if (mode === 'online') {
+    if (confirm('確定要投降嗎？')) session?.resign();
+  } else if (confirm(`${SIDE_NAMES[localGame.turn]}要投降嗎？`)) {
+    localGame.resign(localGame.turn);
+  }
+  render();
+});
+$('#rematch').addEventListener('click', () => {
+  session?.rematch();
+  render();
+});
+$('#requests').addEventListener('click', e => {
+  const act = e.target.closest('[data-act]')?.dataset.act;
+  if (!session || !act) return;
+  if (act === 'accept-draw') session.acceptDraw();
+  else if (act === 'decline-draw') session.declineDraw();
+  else if (act === 'accept-undo') session.acceptUndo();
+  else if (act === 'decline-undo') session.declineUndo();
+  render();
+});
 $('#flip').addEventListener('click', () => {
   orientation = opposite(orientation);
+  chat.clearBubbles();   // 泡泡跟著名牌走，翻過來就不對了
   render();
 });
 $('#new').addEventListener('click', () => {
   if (localGame.v > 0 && !localGame.over && !confirm('放棄這一盤，開新局？')) return;
   localGame = new Game();
+  gameDate = new Date();
   render();
+});
+
+/* ─── 匯出 PGN ─── */
+
+$('#pgn').addEventListener('click', () => {
+  const g = currentGame();
+  if (!g) return;
+  $('#pgn-text').value = g.pgn({ event: 'P2P Chess', site: location.origin + location.pathname, date: pgnDate(gameDate) });
+  $('#pgn-lichess').href = lichessUrl(g);
+  pgnFile = `p2p-chess-${fileStamp(gameDate)}.pgn`;
+  $('#pgn-copy').textContent = '複製';
+  $('#pgn-dialog').showModal();
+});
+$('#pgn-copy').addEventListener('click', async () => {
+  const text = $('#pgn-text');
+  const button = $('#pgn-copy');
+  try {
+    await navigator.clipboard.writeText(text.value);
+    button.textContent = '已複製';
+  } catch {
+    text.focus();
+    text.select();
+    button.textContent = '請手動複製';
+  }
+});
+$('#pgn-download').addEventListener('click', () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([$('#pgn-text').value], { type: 'application/x-chess-pgn' }));
+  a.download = pgnFile;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 });
 $('#leave').addEventListener('click', () => {
   if (mode === 'local') {
@@ -183,6 +270,8 @@ function closeOnline() {
   const n = net;
   session = null;
   net = null;
+  shownGameId = null;
+  chat.reset();
   if (s) s.leave().then(() => n?.close());
   else n?.close();
 }
@@ -209,6 +298,7 @@ function startLocal() {
   closeOnline();
   mode = 'local';
   localGame = new Game();
+  gameDate = new Date();
   roomCode = null;
   orientation = 'w';
   show('game');
@@ -283,10 +373,12 @@ function changed(s) {
       return showError(s.error);
     }
   }
-  if (s.game && screen !== 'game') {
+  if (s.game && s.gameId !== shownGameId) {   // 開局了，或再來一局（顏色互換，棋盤跟著轉）
+    shownGameId = s.gameId;
     orientation = s.myColor;
-    show('game');
+    gameDate = new Date();
   }
+  if (s.game && screen !== 'game') show('game');
   if (screen === 'game') render();
 }
 
@@ -344,19 +436,35 @@ function render() {
   const g = currentGame();
   if (!g) return;
   const online = mode === 'online';
-  board.update({
-    position: g.board(),
-    orientation,
-    movable: online ? (session.canMove ? session.myColor : null) : (g.over ? null : g.turn),
-    lastMove: g.lastMove,
-    check: g.inCheck ? g.kingSquare() : null,
-  });
+  const movable = online ? (session.canMove ? session.myColor : null) : (g.over ? null : g.turn);
+  const key = [shownGameId, g.v, g.fen, orientation, movable].join('|');
+  if (key !== boardKey) {
+    boardKey = key;
+    board.update({
+      position: g.board(),
+      orientation,
+      movable,
+      lastMove: g.lastMove,
+      check: g.inCheck ? g.kingSquare() : null,
+    });
+  }
   renderHeader();
   renderPlayers(g);
   renderStatus(g);
+  renderRequests();
+  renderControls(g);
   renderMoves(g);
   $('#new').hidden = online;
+  $('#new').classList.toggle('primary', !online && g.over);
   $('#leave').textContent = online ? '離開' : '回大廳';
+  $('#chat').hidden = !online;
+  if (online) chat.update(session, bubbleFor);
+  else chat.clearBubbles();
+}
+
+/** 那個顏色的棋手名牌裡的對話泡泡 */
+function bubbleFor(color) {
+  return $(color === orientation ? '#player-bottom .bubble' : '#player-top .bubble');
 }
 
 function renderHeader() {
@@ -373,7 +481,8 @@ function renderPlayers(g) {
   const seats = [[$('#player-top'), opposite(orientation)], [$('#player-bottom'), orientation]];
   for (const [el, color] of seats) {
     const who = mode === 'online' ? `${color === session.myColor ? '你' : '對手'}・` : '';
-    el.innerHTML = `<svg class="piece" aria-hidden="true"><use href="#cat-${color}k"></use></svg><span>${who}${SIDE_NAMES[color]}</span>`;
+    el.querySelector('use').setAttribute('href', `#cat-${color}k`);
+    el.querySelector('.name').textContent = `${who}${SIDE_NAMES[color]}`;
     el.classList.toggle('turn', !g.over && g.turn === color);
   }
 }
@@ -422,6 +531,80 @@ function onlineStatus(g) {
   return [g.inCheck ? '將軍！等對手走' : '等對手走', '', ''];
 }
 
+/** 提和／和棋、悔棋、投降（對局中），再來一局（線上、結束後） */
+function renderControls(g) {
+  const online = mode === 'online';
+  const s = session;
+  const playing = !g.over && (!online || s.status === 'playing');
+  $('#controls').hidden = !playing;
+  // 棋局結束（或連線斷了、下不下去）才能匯出：對局中一鍵開 lichess 分析等於開引擎
+  $('#pgn').hidden = playing;
+  if (playing) {
+    $('#draw').textContent = online ? '提和' : '和棋';
+    $('#draw').disabled = online && !s.canOfferDraw;
+    $('#undo').disabled = online ? !s.canRequestUndo : g.undoTarget(opposite(g.turn)) === null;
+    $('#resign').textContent = online ? '投降' : `${SIDE_NAMES[g.turn]}投降`;
+    $('#resign').disabled = online && !s.canResign;
+  }
+  const after = online && g.over && s.status !== 'error';
+  $('#after').hidden = !after;
+  if (after) {
+    const r = s.requests.rematch;
+    const rematch = $('#rematch');
+    rematch.textContent = r.peer && !r.me ? '同意再來一局' : r.me ? '等對手回應…' : '再來一局';
+    rematch.disabled = !s.canRematch;
+  }
+}
+
+/** 線上對局的請求和提示：對方的請求可以同意、拒絕；自己的請求顯示等待中 */
+function renderRequests() {
+  const items = mode === 'online' && session ? requestItems(session) : [];
+  const key = JSON.stringify(items);
+  if (key === requestsKey) return;   // 沒變就不重建，按鈕才不會一直失去焦點
+  requestsKey = key;
+  const box = $('#requests');
+  box.hidden = !items.length;
+  box.replaceChildren(...items.map(([text, kind, actions = []]) => {
+    const div = document.createElement('div');
+    div.className = `request ${kind}`;
+    const p = document.createElement('p');
+    p.textContent = text;
+    div.append(p);
+    if (actions.length) {
+      const row = document.createElement('div');
+      row.className = 'actions';
+      for (const [label, act, primary] of actions) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = primary ? 'btn primary' : 'btn';
+        b.dataset.act = act;
+        b.textContent = label;
+        row.append(b);
+      }
+      div.append(row);
+    }
+    return div;
+  }));
+}
+
+/** [文字, 種類（incoming 對方的請求、pending 自己的、notice 提示）, 按鈕] */
+function requestItems(s) {
+  if (s.status !== 'playing' || !s.game) return [];
+  const r = s.requests;
+  const items = [];
+  if (r.draw.me) items.push(['你提議和棋，等對手回應…', 'pending']);
+  else if (r.draw.peer) items.push(['對手提議和棋', 'incoming', [['同意和棋', 'accept-draw', true], ['拒絕', 'decline-draw']]]);
+  if (r.undo.me) items.push(['你要求悔棋，等對手回應…', 'pending']);
+  else if (r.undo.peer) {
+    const text = s.undoSteps === 2 ? '對手想悔棋：收回兩步（包含你剛走的那步）' : '對手想悔棋：收回剛走的那步';
+    items.push([text, 'incoming', [['同意悔棋', 'accept-undo', true], ['拒絕', 'decline-undo']]]);
+  }
+  if (r.rematch.me && !r.rematch.peer) items.push(['你想再來一局，等對手回應…', 'pending']);
+  else if (r.rematch.peer && !r.rematch.me) items.push(['對手想再來一局，按「同意再來一局」就開始（顏色互換）', 'incoming']);
+  if (s.notice) items.push([NOTICES[s.notice], 'notice']);
+  return items;
+}
+
 function renderMoves(g) {
   const sans = g.history();
   const last = sans.length - 1;
@@ -433,6 +616,34 @@ function renderMoves(g) {
   const list = $('#moves');
   list.innerHTML = html || '<li class="empty">還沒有棋步</li>';
   list.scrollTop = list.scrollHeight;
+}
+
+const pad = n => String(n).padStart(2, '0');
+/** PGN 的日期格式：2026.12.13 */
+function pgnDate(d) {
+  return `${d.getFullYear()}.${pad(d.getMonth() + 1)}.${pad(d.getDate())}`;
+}
+/** 下載檔名用：20261213-2130 */
+function fileStamp(d) {
+  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
+}
+
+/** lichess 只讀網址裡棋步的前 5000 個字 */
+const LICHESS_PGN_MAX = 5000;
+
+/**
+ * lichess 的分析頁：網址帶棋步，只送棋步、不送 PGN 的標籤（棋局都從標準開局開始）。
+ * lichess 收到後先解碼，再把 _ 和 + 都換成空白（lila 的 UserAnalysis.pgn），所以空白用 _，
+ * 將軍、將死的 + # 拿掉（lichess 會自己算）。超過長度上限就在完整的一步截斷，不送半步
+ */
+function lichessUrl(g) {
+  let path = '';
+  for (const [i, san] of g.history().entries()) {
+    const token = encodeURIComponent(`${i % 2 ? '' : `${i / 2 + 1}.`}${san.replace(/[+#]/g, '')}`);
+    if (path.length + 1 + token.length > LICHESS_PGN_MAX) break;
+    path += (path ? '_' : '') + token;
+  }
+  return path ? `https://lichess.org/analysis/pgn/${path}` : 'https://lichess.org/analysis';
 }
 
 function setFavicon() {

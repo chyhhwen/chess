@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PIECES, PALETTES } from '../pieces/cats.js';
-import { rasterize, pixelBounds, paths } from '../js/sprite.js';
+import { EMOTES, EMOTE_PALETTES, EMOTE_BOX } from '../pieces/emotes.js';
+import { EMOTES as EMOTE_IDS } from '../js/protocol.js';
+import { rasterize, pixelBounds, paths, iconSheet } from '../js/sprite.js';
 
 const key = (x, y) => `${x},${y}`;
 const unkey = k => k.split(',').map(Number);
@@ -56,19 +58,22 @@ test('每一層本體都連成一塊：四肢要接回身體，不然看起來�
   }
 });
 
+/** 外框包住的一兩格空洞（大一點的空隙是刻意留的，例如主教的手臂之間） */
+function pinholes(px) {
+  const b = pixelBounds(px);
+  const empty = [];
+  for (let y = b.minY - 1; y <= b.maxY; y++) {
+    for (let x = b.minX - 1; x <= b.maxX; x++) if (!px.has(key(x, y))) empty.push(key(x, y));
+  }
+  // 外圍多留一圈，跟外圍連在一起的空格是背景，其他的就是被包住的
+  const all = groups(empty);
+  const outside = new Set(all.find(g => g.includes(key(b.minX - 1, b.minY - 1))));
+  return all.filter(g => !outside.has(g[0]) && g.length <= 2);
+}
+
 test('外框沒有包住一兩格的針孔（大一點的空隙是刻意留的，例如主教的手臂之間）', () => {
   for (const [k, layers] of Object.entries(PIECES)) {
-    const px = rasterize(layers, PALETTES.w);
-    const b = pixelBounds(px);
-    const empty = [];
-    for (let y = b.minY - 1; y <= b.maxY; y++) {
-      for (let x = b.minX - 1; x <= b.maxX; x++) if (!px.has(key(x, y))) empty.push(key(x, y));
-    }
-    // 外圍多留一圈，跟外圍連在一起的空格是背景，其他的就是被包住的
-    const all = groups(empty);
-    const outside = new Set(all.find(g => g.includes(key(b.minX - 1, b.minY - 1))));
-    const pinholes = all.filter(g => !outside.has(g[0]) && g.length <= 2);
-    assert.deepEqual(pinholes, [], `${k} 有針孔`);
+    assert.deepEqual(pinholes(rasterize(layers, PALETTES.w)), [], `${k} 有針孔`);
   }
 });
 
@@ -105,4 +110,39 @@ test('後一層的外框蓋在前一層上；det 不描邊', () => {
 test('轉成 SVG：每種顏色一個 path，同一列連在一起的像素合成一段', () => {
   const px = new Map([['0,0', '#111'], ['1,0', '#111'], ['3,0', '#111'], ['0,1', '#222']]);
   assert.equal(paths(px), '<path fill="#111" d="M0 0h2v1h-2zM3 0h1v1h-1z"/><path fill="#222" d="M0 1h1v1h-1z"/>');
+});
+
+/* ─── 貓咪表情 ─── */
+
+test('表情：跟協定的表情代號一一對應（順序也一樣，表情按鈕照這個排）', () => {
+  assert.deepEqual(Object.keys(EMOTES), EMOTE_IDS);
+});
+
+test('表情：用到的顏色，白貓、黑貓的調色盤都有', () => {
+  for (const [side, pal] of Object.entries(EMOTE_PALETTES)) {
+    for (const [k, layers] of Object.entries(EMOTES)) {
+      for (const [parts, det] of layers) {
+        for (const [, , , , c] of [...parts, ...det]) assert.equal(typeof pal[c], 'string', `${side} ${k} 用到的 ${c} 不在調色盤裡`);
+      }
+    }
+  }
+});
+
+test('表情：全部收在共用的畫框裡，頭在每個表情都一樣、連成一塊、沒有針孔', () => {
+  const [bx, by, bw, bh] = EMOTE_BOX;
+  const head = JSON.stringify(EMOTES.happy[0][0]);
+  for (const [k, layers] of Object.entries(EMOTES)) {
+    const px = rasterize(layers, EMOTE_PALETTES.w);
+    const b = pixelBounds(px);
+    assert.ok(b.minX >= bx && b.minY >= by && b.maxX <= bx + bw && b.maxY <= by + bh, `${k} 超出畫框`);
+    assert.equal(JSON.stringify(layers[0][0]), head, `${k} 的頭不一樣`);
+    assert.equal(groups(cellsOf(layers[0][0])).length, 1, `${k} 的頭分成好幾塊`);
+    assert.deepEqual(pinholes(px), [], `${k} 有針孔`);
+  }
+});
+
+test('固定畫框的圖庫：每個造型、每種調色盤一個 symbol，座標不重新置中', () => {
+  const svg = iconSheet({ dot: [[[[0, 0, 1, 1, 'F']], []]] }, { a: { O: '#000', F: '#fff' } }, { prefix: 'x', box: [-2, -2, 5, 5] });
+  assert.match(svg, /<symbol id="x-adot" viewBox="-2 -2 5 5"/);
+  assert.match(svg, /<path fill="#fff" d="M0 0h1v1h-1z"\/>/, '本體留在原本的 (0, 0)');
 });
