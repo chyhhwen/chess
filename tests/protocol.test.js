@@ -2,8 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   PROTO, MAX_MESSAGE_LENGTH, MAX_CHAT_LENGTH, EVENT_TYPES, newRoomCode, parseRoomCode, hostPeerId, newGameId, newToken,
-  parseMessage, eventToMessage, messageToEvent, cleanEvent, MAX_EVENTS,
+  parseMessage, eventToMessage, messageToEvent, cleanEvent, isTimeControl, MAX_EVENTS,
 } from '../js/protocol.js';
+import { TIME_CONTROLS } from '../js/clock.js';
 
 const bytes = (...values) => {
   let i = 0;
@@ -75,6 +76,19 @@ test('訊息驗證：時制只留 initial、increment', () => {
   assert.deepEqual(parseMessage(raw).timeControl, { initial: 180000, increment: 2000 });
 });
 
+test('訊息驗證：時制要是 null 或合理的毫秒數', () => {
+  for (const tc of TIME_CONTROLS) assert.ok(isTimeControl(tc), JSON.stringify(tc));
+  for (const bad of [undefined, 0, '3+2', [], {}, { initial: 0, increment: 0 }, { initial: 1.5, increment: 0 }, { initial: 1000, increment: -1 }, { initial: 1000 }]) {
+    assert.equal(isTimeControl(bad), false, JSON.stringify(bad));
+  }
+});
+
+test('訊息驗證：超時（FLAG）是事件', () => {
+  assert.deepEqual(parseMessage('{"type":"FLAG","v":9,"ply":8,"x":1}'), { type: 'FLAG', v: 9, ply: 8 });
+  assert.equal(parseMessage('{"type":"FLAG","ply":8}'), null, '事件要帶 v');
+  assert.ok(EVENT_TYPES.has('FLAG'));
+});
+
 test('事件和訊息互轉：送出時拿掉 by、加上 v；收到時拿掉 v、加上 by', () => {
   const event = { type: 'MOVE', ply: 9, uci: 'b7a8q', clock: 183200, by: 'w' };
   const msg = eventToMessage(event, 11);
@@ -114,11 +128,12 @@ test('訊息驗證：SYNC 帶整份事件紀錄，每個事件只留認得的欄
     { type: 'MOVE', ply: 1, uci: 'e2e4', clock: null, by: 'w', extra: 1 },
     { type: 'ACCEPT_UNDO', ply: 0, by: 'b' },
     { type: 'ABANDON', ply: 0, outcome: 'win', by: 'w' },
+    { type: 'FLAG', ply: 4, by: 'b' },
   ];
   const msg = parseMessage(JSON.stringify({ type: 'SYNC', gameId: '0123456789abcdef', events, clock: null }));
   assert.deepEqual(msg, {
     type: 'SYNC', gameId: '0123456789abcdef', clock: null,
-    events: [{ type: 'MOVE', ply: 1, uci: 'e2e4', clock: null, by: 'w' }, events[1], events[2]],
+    events: [{ type: 'MOVE', ply: 1, uci: 'e2e4', clock: null, by: 'w' }, events[1], events[2], events[3]],
   });
   assert.deepEqual(parseMessage('{"type":"SYNC","gameId":"0123456789abcdef","events":[],"clock":null}').events, []);
   for (const bad of [
@@ -126,7 +141,8 @@ test('訊息驗證：SYNC 帶整份事件紀錄，每個事件只留認得的欄
     { type: 'MOVE', ply: 0, uci: 'e2e4', clock: null, by: 'w' },
     { type: 'ABANDON', ply: 3, outcome: 'lose', by: 'b' },
     { type: 'CLAIM_DRAW', ply: 3, reason: 'bored', by: 'b' },
-    { type: 'FLAG', ply: 3, by: 'b' },
+    { type: 'FLAG', ply: 3 },
+    { type: 'OFFER_DRAW', ply: 3, by: 'b' },                           // 請求不是事件，不會在紀錄裡
     'MOVE',
   ]) {
     assert.equal(cleanEvent(bad), null, JSON.stringify(bad));

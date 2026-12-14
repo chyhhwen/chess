@@ -3,6 +3,7 @@
 // 棋局狀態是一串只會往後加的事件（見架構文件第 7 節）：
 //   { type: 'MOVE',        ply, uci, clock, by }  走子；ply = 走完後盤面上的半回合數，
 //                                              clock = 走完這步（含加秒）剩下的毫秒數，不計時是 null
+//   { type: 'FLAG',        ply, by }            超時：by 是時間用完的一方（一定是輪到的那方）
 //   { type: 'ACCEPT_UNDO', ply, by }            同意悔棋：by 是同意的一方，ply = 退回後的半回合數
 //   { type: 'ACCEPT_DRAW', ply, by }            同意和棋
 //   { type: 'CLAIM_DRAW',  ply, reason, by }    要求和棋：reason 是 'threefold' 或 'fifty'
@@ -10,11 +11,18 @@
 //   { type: 'ABANDON',     ply, outcome, by }   對手斷線太久，留下的一方宣告勝利（outcome 'win'）或和棋結束（'draw'）
 // 名稱和欄位跟第 6 節的訊息相同（訊息另外帶 v）。by 是 'w' 或 'b'：
 // 連線時由誰送的就知道，但 SYNC 會傳整份紀錄，所以紀錄裡要存。
-// 提和、悔棋的「請求」不改變棋局，不算事件，由 session.js 管。超時（FLAG）在里程碑 5 加。
+// 提和、悔棋的「請求」不改變棋局，不算事件，由 session.js 管。
+//
+// 棋鐘（第 7 節）：時間怎麼扣在 clock.js，這裡只管跟規則有關的：
+// - 雙方的第一步不計時：不扣時間、不加秒，黑方走完第一步才開始（onClock）
+// - 走子回報的時間不能比上次回報的多（加秒除外）；悔棋不退還時間
+// - 超時判輸，但對方的子力不可能將死時算和棋
 import { Chess } from '../vendor/chess.js';
 
 export const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 const UCI = /^[a-h][1-8][a-h][1-8][qrbn]?$/;
+/** 前兩個半回合（雙方的第一步）不計時 */
+const FREE_PLIES = 2;
 
 export const opposite = color => (color === 'w' ? 'b' : 'w');
 const isColor = c => c === 'w' || c === 'b';
@@ -33,7 +41,7 @@ export const sameLog = (a, b) => a.length === b.length && a.every((e, i) => same
  * - 一份是另一份的開頭 → 採用比較長的那份（斷線前送出、對方沒收到的事件會補上）
  * - 從某個事件開始分岔 → 比較分岔處的兩個事件：ply 小的優先，一樣的話以房主的為準；
  *   採用勝出那方的整份紀錄，另一方分岔之後的事件全部作廢
- * 回傳新的陣列；合併後的紀錄合不合法要另外檢查（new Game({ events })）
+ * 回傳新的陣列；合併後的紀錄合不合法要另外檢查（new Game({ events, timeControl })）
  */
 export function mergeLogs(host, guest) {
   let i = 0;
@@ -43,11 +51,38 @@ export function mergeLogs(host, guest) {
   return guest[i].ply < host[i].ply ? guest.slice() : host.slice();
 }
 
+/**
+ * color 還有沒有可能將死對方（超時要判輸還是判和用）。只看子力，對方怎麼配合都算：
+ * - 有兵、城堡、皇后，或騎士加上別的子：有可能
+ * - 只剩一個騎士：對方要有皇后以外的子，擋住自己國王的去路才將得死
+ * - 只剩主教：要有兩種顏色格子的主教，或對方有騎士、兵、走另一種顏色格子的主教
+ * - 只剩國王：不可能
+ * board 是 Game.board() 的盤面
+ */
+export function canMate(board, color) {
+  const pieces = board.flat().filter(p => p && p.type !== 'k');
+  const mine = pieces.filter(p => p.color === color);
+  const theirs = pieces.filter(p => p.color !== color);
+  if (mine.some(p => p.type !== 'n' && p.type !== 'b')) return true;
+  if (mine.some(p => p.type === 'n')) return mine.length > 1 || theirs.some(p => p.type !== 'q');
+  const shade = p => (p.square.charCodeAt(0) + Number(p.square[1])) % 2;   // 格子是深色還是淺色
+  const shades = new Set(mine.map(shade));
+  return shades.size > 1 || (shades.size === 1
+    && theirs.some(p => p.type === 'n' || p.type === 'p' || (p.type === 'b' && !shades.has(shade(p)))));
+}
+
 /** 對局結果 → PGN 的結果記號 */
 const RESULT_TOKEN = r => (!r ? '*' : r.winner === 'w' ? '1-0' : r.winner === 'b' ? '0-1' : '1/2-1/2');
+/** 毫秒 → PGN 的 %clk 格式：0:02:59 */
+const pgnClock = ms => {
+  const s = Math.floor(ms / 1000);
+  return [Math.floor(s / 3600), ...[Math.floor(s / 60) % 60, s % 60].map(n => String(n).padStart(2, '0'))].join(':');
+};
 
 export class Game {
   #startFen;
+  #timeControl;          // { initial, increment }（毫秒），null 是不計時
+  #clocks;               // 雙方最後一次回報的剩餘時間 { w, b }，不計時是 null
   #chess;
   #counts = new Map();   // 局面 hash → 出現次數，用來判斷重複局面（含起始局面）
   #events = [];
@@ -57,8 +92,10 @@ export class Game {
   #result = null;        // { winner: 'w' | 'b' | null, reason }
 
   /** fen 只給測試用；正式對局一律從標準開局開始 */
-  constructor({ events = [], fen = START_FEN } = {}) {
+  constructor({ events = [], fen = START_FEN, timeControl = null } = {}) {
     this.#startFen = fen;
+    this.#timeControl = timeControl;
+    this.#clocks = timeControl && { w: timeControl.initial, b: timeControl.initial };
     this.#reset();
     this.#result = this.#evaluate();
     for (const e of events) {
@@ -75,6 +112,11 @@ export class Game {
   get over() { return this.#result !== null; }
   get inCheck() { return this.#chess.inCheck(); }
   get lastMove() { return this.#last && { ...this.#last }; }
+  get timeControl() { return this.#timeControl && { ...this.#timeControl }; }
+  /** 雙方最後一次回報的剩餘時間（還沒走過就是一開始的時間），不計時是 null。悔棋不退還，不會跟著退回 */
+  get clocks() { return this.#clocks && { ...this.#clocks }; }
+  /** 現在該扣誰的時間：輪到的一方；不計時、還在雙方的第一步、已經結束是 null */
+  get onClock() { return this.#timeControl && !this.over && this.ply >= FREE_PLIES ? this.turn : null; }
 
   /** 每一步的 SAN，給棋譜列表用（悔掉的不算） */
   history() { return this.#sans.slice(); }
@@ -119,9 +161,15 @@ export class Game {
     return target >= 0 ? target : null;
   }
 
-  /** 輪到的一方走一步；合法就回傳事件，不合法回傳 null。clock 是走完剩下的毫秒數，不計時給 null */
-  move(uci, clock = null) {
-    return this.#try({ type: 'MOVE', ply: this.ply + 1, uci, clock, by: this.turn });
+  /** 輪到的一方走一步；合法就回傳事件，不合法回傳 null。left 是走的當下剩下的毫秒數（還沒加秒），不計時給 null */
+  move(uci, left = null) {
+    const ply = this.ply + 1;
+    return this.#try({ type: 'MOVE', ply, uci, clock: left === null ? null : left + this.#increment(ply), by: this.turn });
+  }
+
+  /** 輪到的一方時間用完 */
+  flag() {
+    return this.#try({ type: 'FLAG', ply: this.ply, by: this.turn });
   }
 
   /** 同意 requester 的悔棋請求（同意的是另一方） */
@@ -157,12 +205,17 @@ export class Game {
     switch (e.type) {
       case 'MOVE': {
         if (e.by !== this.turn || e.ply !== this.ply + 1 || typeof e.uci !== 'string' || !UCI.test(e.uci)) return false;
-        if (e.clock != null && !(Number.isSafeInteger(e.clock) && e.clock >= 0)) return false;
         e = { ...e, clock: e.clock ?? null };
-        if (!this.#play(e)) return false;
+        if (!this.#clockOk(e) || !this.#play(e)) return false;
+        if (this.#clocks) this.#clocks[e.by] = e.clock;
         this.#result = this.#evaluate();
         break;
       }
+      case 'FLAG':
+        if (this.onClock === null || e.by !== this.onClock || e.ply !== this.ply) return false;
+        this.#clocks[e.by] = 0;
+        this.#result = { winner: canMate(this.board(), opposite(e.by)) ? opposite(e.by) : null, reason: 'timeout' };
+        break;
       case 'ACCEPT_UNDO': {
         const target = isColor(e.by) ? this.undoTarget(opposite(e.by)) : null;
         if (target === null || e.ply !== target) return false;
@@ -196,12 +249,15 @@ export class Game {
 
   /**
    * 匯出 PGN。tags 是 PGN 的標準標籤（Event、Site、Date、Round、White、Black），沒給的照慣例填 ?；
-   * Result 由對局結果決定（還沒結束是 *）
+   * Result 由對局結果決定（還沒結束是 *）。有計時的話附上時制和每步走完的剩餘時間（%clk，lichess、chess.com 通用）
    */
   pgn({ event = '?', site = '?', date = '????.??.??', round = '-', white = '?', black = '?' } = {}) {
     const result = RESULT_TOKEN(this.#result);
     const tags = [['Event', event], ['Site', site], ['Date', date], ['Round', round], ['White', white], ['Black', black], ['Result', result]];
     if (this.#startFen !== START_FEN) tags.push(['SetUp', '1'], ['FEN', this.#startFen]);
+    const tc = this.#timeControl;
+    if (tc) tags.push(['TimeControl', `${tc.initial / 1000}+${tc.increment / 1000}`]);
+    if (this.#result?.reason === 'timeout') tags.push(['Termination', 'time forfeit']);
     const head = tags.map(([k, v]) => `[${k} "${String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"]`).join('\n');
 
     const [, side, , , , fullmove] = this.#startFen.split(' ');
@@ -210,8 +266,9 @@ export class Game {
     this.#sans.forEach((san, i) => {
       const white = (side === 'w') === (i % 2 === 0);
       if (white) tokens.push(`${number}.`);
-      else if (i === 0) tokens.push(`${number}...`);
+      else if (i === 0 || tc) tokens.push(`${number}...`);   // 前面隔著註解時，黑方的步也要寫編號
       tokens.push(san);
+      if (tc) tokens.push(`{[%clk ${pgnClock(this.#moves[i].clock)}]}`);
       if (!white) number++;
     });
     tokens.push(result);
@@ -232,6 +289,17 @@ export class Game {
 
   #try(e) {
     return this.apply(e) ? e : null;
+  }
+
+  /** 走完第 ply 個半回合加多少時間；雙方的第一步不加 */
+  #increment(ply) {
+    return this.#timeControl && ply > FREE_PLIES ? this.#timeControl.increment : 0;
+  }
+
+  /** 走子回報的剩餘時間合不合理：不計時一定是 null；計時的話最多是上次回報的加上這步的加秒 */
+  #clockOk({ by, ply, clock }) {
+    if (!this.#clocks) return clock === null;
+    return Number.isSafeInteger(clock) && clock >= 0 && clock <= this.#clocks[by] + this.#increment(ply);
   }
 
   /** 回到起始局面（悔棋時從頭重走留下來的棋步） */

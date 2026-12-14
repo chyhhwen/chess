@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Session, CHAT_LIMIT, ABANDON_MS } from '../js/session.js';
+import { MAX_GAP_MS } from '../js/clock.js';
 import { PROTO, MAX_CHAT_LENGTH, parseMessage } from '../js/protocol.js';
 
 /**
@@ -56,9 +57,9 @@ const fixed = value => n => new Uint8Array(n).fill(value);
 const counting = () => { let i = 0; return n => Uint8Array.from({ length: n }, () => i++ & 255); };
 
 /** 房主和加入者連好、開好局 */
-function setup({ color = 'w', rand = fixed(1), now } = {}) {
+function setup({ color = 'w', rand = fixed(1), now, timeControl = null } = {}) {
   const net = network();
-  const host = new Session({ role: 'host', peerId: 'p2pchess-K7M2QX', color, randomBytes: rand, now });
+  const host = new Session({ role: 'host', peerId: 'p2pchess-K7M2QX', color, timeControl, randomBytes: rand, now });
   const guest = new Session({ role: 'guest', peerId: 'guest-1', now });
   const [hostEnd, guestEnd] = net.pair();
   host.attach(hostEnd);
@@ -792,7 +793,7 @@ test('加入者重新整理（從存檔恢復）：舊的連線還沒斷，房�
   const { net, host, guest } = t;
   play(t, 'e2e4', 'e7e5');
   const save = guest.snapshot();
-  assert.deepEqual(save, { role: 'guest', gameId: host.gameId, myColor: 'b', token: host.token, timeControl: null, events: host.game.events });
+  assert.deepEqual(save, { role: 'guest', gameId: host.gameId, myColor: 'b', token: host.token, timeControl: null, events: host.game.events, clocks: null });
   const reloaded = new Session({ role: 'guest', peerId: 'guest-9', restore: save });
   assert.equal(reloaded.status, 'disconnected');
   assert.deepEqual(reloaded.game.history(), ['e4', 'e5']);
@@ -958,4 +959,336 @@ test('從存檔恢復：紀錄不合法就丟錯；snapshot 開局之後才有',
   assert.throws(() => new Session({
     role: 'guest', peerId: 'g', restore: { gameId: '0123456789abcdef', myColor: 'b', token: 'a'.repeat(32), timeControl: null, events: [{ type: 'MOVE', ply: 1, uci: 'e2e5', clock: null, by: 'w' }] },
   }));
+});
+
+/* ─── 棋鐘（里程碑 5） ─── */
+
+const BLITZ = { initial: 180000, increment: 2000 };
+
+/** 有計時的對局。t.now 是雙方共用的時間；wait(ms) 讓時間過去，像真的一樣至少每秒更新一次棋鐘 */
+function timed(options = {}) {
+  const t = { now: 1000 };
+  Object.assign(t, setup({ timeControl: BLITZ, now: () => t.now, ...options }));
+  t.wait = ms => {
+    for (let left = ms; left > 0; left -= 1000) {
+      t.now += Math.min(left, 1000);
+      t.host.tick();
+      t.guest.tick();
+    }
+  };
+  return t;
+}
+
+test('計時：GAME_START 帶時制，雙方各走一步之後才開始跑，走子時帶上剩下的時間', () => {
+  const t = timed();
+  const { net, host, guest, hostEnd } = t;
+  assert.deepEqual(hostEnd.sent[1].timeControl, BLITZ);
+  assert.deepEqual(guest.timeControl, BLITZ);
+  for (const s of [host, guest]) {
+    assert.deepEqual(s.clocks, { w: 180000, b: 180000 });
+    assert.equal(s.ticking, null);
+  }
+  t.wait(5000);
+  play(t, 'e2e4');
+  assert.deepEqual(hostEnd.sent.at(-1), { type: 'MOVE', v: 1, ply: 1, uci: 'e2e4', clock: 180000 }, '第一步不扣時間也不加秒');
+  t.wait(5000);
+  play(t, 'e7e5');
+  for (const s of [host, guest]) assert.equal(s.ticking, 'w');
+  t.wait(7000);
+  assert.deepEqual(guest.clocks, { w: 173000, b: 180000 }, '對手那邊照樣估計');
+  play(t, 'g1f3');
+  assert.deepEqual(hostEnd.sent.at(-1), { type: 'MOVE', v: 3, ply: 3, uci: 'g1f3', clock: 175000 }, '用了 7 秒、加 2 秒');
+  for (const s of [host, guest]) {
+    assert.deepEqual(s.clocks, { w: 175000, b: 180000 });
+    assert.equal(s.ticking, 'b');
+  }
+  assert.deepEqual(guest.game.events, host.game.events);
+});
+
+test('計時：網路延遲不算在任何人頭上，收到棋步時照對方回報的校正', () => {
+  const t = timed();
+  const { net, host, guest } = t;
+  play(t, 'e2e4', 'e7e5');
+  t.wait(3000);
+  host.move('g1f3');            // 還在路上
+  t.wait(400);
+  assert.equal(guest.ticking, 'w', '加入者還沒收到，畫面上還在扣白方的');
+  assert.equal(guest.clocks.w, 176600);
+  assert.equal(host.clocks.b, 179600, '房主這邊已經在扣黑方的（估計）');
+  net.flush();
+  assert.deepEqual(guest.clocks, { w: 179000, b: 180000 }, '白方的時間往回跳，黑方從收到才開始扣');
+  t.wait(1000);
+  guest.move('b8c6');
+  net.flush();
+  assert.equal(host.clocks.b, 181000, '房主原本估的 178600 換成黑方回報的');
+  assert.deepEqual(host.clocks, guest.clocks);
+});
+
+test('超時：時間用完的一方自己送 FLAG；對手估計倒數到 0 也不判', () => {
+  const t = timed();
+  const { net, host, guest, hostEnd } = t;
+  play(t, 'e2e4', 'e7e5');
+  // 只有加入者那邊的時間在走（房主的網頁停住了）
+  for (let i = 0; i < 200; i++) {
+    t.now += 1000;
+    guest.tick();
+  }
+  assert.equal(guest.clocks.w, 0);
+  assert.equal(guest.game.over, false, '對手的時間只是估計，等對方自己送');
+  t.now -= 200000;
+  t.wait(179999);
+  assert.equal(host.game.over, false);
+  assert.equal(host.clocks.w, 1);
+  t.wait(1);
+  assert.deepEqual(hostEnd.sent.at(-1), { type: 'FLAG', v: 3, ply: 2 });
+  net.flush();
+  for (const s of [host, guest]) {
+    assert.deepEqual(s.game.result, { winner: 'b', reason: 'timeout' });
+    assert.equal(s.ticking, null);
+    assert.deepEqual(s.clocks, { w: 0, b: 180000 });
+    assert.equal(s.status, 'playing');
+    assert.equal(s.canRematch, true);
+  }
+});
+
+test('時間用完的瞬間才走、才同意和棋或悔棋：判超時，按的不算', () => {
+  for (const act of ['move', 'acceptDraw', 'acceptUndo']) {
+    const t = timed();
+    const { net, host, guest } = t;
+    play(t, 'e2e4', 'e7e5');
+    guest.offerDraw();
+    guest.requestUndo();
+    net.flush();
+    t.wait(179500);
+    t.now += 600;               // 還沒輪到更新棋鐘
+    assert.equal(host.canMove, true);
+    assert.equal(host[act]('g1f3'), false, act);
+    net.flush();
+    assert.deepEqual(guest.game.result, { winner: 'b', reason: 'timeout' }, act);
+    assert.deepEqual(guest.game.history(), ['e4', 'e5']);
+  }
+});
+
+test('對方送來超時，這邊估計還沒用完：照對方說的', () => {
+  const t = timed();
+  const { net, host, guest, guestEnd } = t;
+  play(t, 'e2e4', 'e7e5', 'g1f3');
+  guestEnd.send({ type: 'FLAG', v: 4, ply: 3 });
+  net.flush();
+  assert.deepEqual(host.game.result, { winner: 'w', reason: 'timeout' });
+  assert.equal(host.clocks.b, 0);
+});
+
+test('回報的時間比上次還多：紀錄不合法，同步之後也救不回來就是棋局不一致', () => {
+  const t = timed();
+  const { net, host, guest, hostEnd } = t;
+  play(t, 'e2e4', 'e7e5');
+  hostEnd.send({ type: 'MOVE', v: 3, ply: 3, uci: 'g1f3', clock: 182001 });   // 繞過 session 直接送
+  net.flush();
+  assert.equal(guest.status, 'playing');
+  assert.deepEqual(guest.game.history(), ['e4', 'e5'], '房主自己的紀錄裡沒有這一步，同步之後照常');
+  assert.deepEqual(guest.clocks, host.clocks);
+  hostEnd.send({
+    type: 'SYNC', gameId: host.gameId, clock: 999999,
+    events: [...host.game.events, { type: 'MOVE', ply: 3, uci: 'g1f3', clock: 182001, by: 'w' }],
+  });
+  net.flush();
+  assert.equal(guest.error, 'desync');
+});
+
+test('悔棋不退還時間', () => {
+  const t = timed();
+  const { net, host, guest } = t;
+  play(t, 'e2e4', 'e7e5');
+  t.wait(30000);
+  play(t, 'g1f3');
+  t.wait(10000);
+  host.requestUndo();
+  net.flush();
+  guest.acceptUndo();
+  net.flush();
+  assert.deepEqual(host.game.history(), ['e4', 'e5']);
+  for (const s of [host, guest]) {
+    assert.equal(s.ticking, 'w', '換白方重走');
+    assert.deepEqual(s.clocks, { w: 152000, b: 170000 });
+  }
+});
+
+test('斷線時雙方的棋鐘都停，重新連上、同步完從原本的時間接著跑', () => {
+  const t = timed();
+  const { net, host, guest, hostEnd } = t;
+  play(t, 'e2e4', 'e7e5');
+  t.wait(10000);
+  hostEnd.cut();
+  net.flush();
+  for (const s of [host, guest]) assert.equal(s.ticking, null);
+  t.wait(60000);
+  assert.deepEqual(host.clocks, { w: 170000, b: 180000 });
+  const again = reconnect(net, host, guest);
+  assert.equal(again.hostEnd.sent.find(m => m.type === 'SYNC').clock, 170000);
+  assert.equal(again.guestEnd.sent.find(m => m.type === 'SYNC').clock, 180000);
+  for (const s of [host, guest]) {
+    assert.equal(s.ticking, 'w');
+    assert.deepEqual(s.clocks, { w: 170000, b: 180000 });
+  }
+  t.wait(1000);
+  play(t, 'g1f3');
+  assert.deepEqual(guest.clocks, { w: 171000, b: 180000 });
+});
+
+test('同步途中棋鐘停著：等對方的 SYNC 不扣時間', () => {
+  const t = timed();
+  const { net, host, guest, guestEnd } = t;
+  play(t, 'e2e4', 'e7e5');
+  t.wait(2000);
+  guestEnd.send({ type: 'RESIGN', v: 9, ply: 2 });   // 編號跳號：房主以為漏收，送出 SYNC
+  net.step();
+  assert.equal(host.syncing, true);
+  assert.equal(host.ticking, null);
+  t.wait(5000);
+  assert.deepEqual(host.clocks, { w: 178000, b: 180000 });
+  net.flush();
+  for (const s of [host, guest]) {
+    assert.equal(s.syncing, false);
+    assert.equal(s.ticking, 'w');
+    assert.deepEqual(s.clocks, { w: 178000, b: 180000 });
+  }
+});
+
+test('加入者換成新的連線（舊的還沒發現斷了）：同步完之前棋鐘停著', () => {
+  const t = timed();
+  const { net, host, guest } = t;
+  play(t, 'e2e4', 'e7e5');
+  t.wait(1000);
+  const [hostEnd, guestEnd] = net.pair();
+  host.attach(hostEnd);
+  guest.attach(guestEnd, 'guest-2');
+  assert.equal(guest.status, 'disconnected');
+  assert.equal(guest.ticking, null);
+  net.flush();
+  for (const s of [host, guest]) {
+    assert.equal(s.status, 'playing');
+    assert.equal(s.ticking, 'w');
+    assert.deepEqual(s.clocks, { w: 179000, b: 180000 });
+  }
+});
+
+test('同步時對方報的時間比紀錄裡最後回報的多：照紀錄的；沒報就當作沒用到時間', () => {
+  for (const [clock, expected] of [[999999, 182000], [150000, 150000], [null, 182000]]) {
+    const t = timed();
+    const { net, host, guest, guestEnd } = t;
+    play(t, 'e2e4', 'e7e5', 'g1f3', 'b8c6');
+    guestEnd.send({ type: 'SYNC', gameId: host.gameId, events: guest.game.events, clock });
+    net.step();                 // 房主收到：回送自己的 SYNC，合併
+    assert.equal(host.status, 'playing');
+    assert.equal(host.clocks.b, expected, String(clock));
+  }
+});
+
+test('交錯作廢的棋步：時間不會因為那步的加秒變多', () => {
+  const t = timed();
+  const { net, host, guest } = t;
+  play(t, 'e2e4', 'e7e5', 'g1f3', 'b8c6');
+  t.wait(500);
+  host.requestUndo();
+  net.flush();
+  guest.acceptUndo();
+  host.move('f1c4');            // 跟同意悔棋在路上交錯：悔棋優先，這步作廢
+  net.flush();
+  assert.deepEqual(host.game.history(), ['e4', 'e5']);
+  for (const s of [host, guest]) {
+    assert.equal(s.ticking, 'w');
+    assert.deepEqual(s.clocks, { w: 182000, b: 182000 }, '白方走 Bc4 時是 183500，不能比上次回報的 182000 多');
+  }
+});
+
+test('重新整理（從存檔恢復）：接著用存檔裡的時間，對手那邊以自己的為準', () => {
+  const t = timed();
+  const { net, host, guest, hostEnd } = t;
+  play(t, 'e2e4', 'e7e5');
+  t.wait(25000);
+  const save = JSON.parse(JSON.stringify(host.snapshot()));
+  assert.deepEqual(save.clocks, { w: 155000, b: 180000 });
+  hostEnd.cut();
+  net.flush();
+  t.now += 40000;
+  const reloaded = new Session({ role: 'host', peerId: 'p2pchess-K7M2QX', restore: save, now: () => t.now });
+  assert.equal(reloaded.ticking, null);
+  assert.deepEqual(reloaded.clocks, { w: 155000, b: 180000 });
+  reconnect(net, reloaded, guest);
+  for (const s of [reloaded, guest]) {
+    assert.deepEqual(s.clocks, { w: 155000, b: 180000 });
+    assert.equal(s.ticking, 'w');
+  }
+  // 存檔裡沒有時間、看不懂、比紀錄裡最後回報的多：照紀錄的
+  for (const clocks of [undefined, null, { w: 'x', b: -5 }, { w: 999999, b: 999999 }]) {
+    const s = new Session({ role: 'host', peerId: 'p2pchess-K7M2QX', restore: { ...save, clocks } });
+    assert.deepEqual(s.clocks, { w: 180000, b: 180000 }, JSON.stringify(clocks));
+  }
+});
+
+test('網頁停住很久才醒來（手機鎖螢幕）：最多只扣 10 秒，不會馬上超時', () => {
+  const t = timed();
+  const { host } = t;
+  play(t, 'e2e4', 'e7e5');
+  t.now += 10 * 60 * 1000;
+  host.tick();
+  assert.equal(host.game.over, false);
+  assert.equal(host.clocks.w, 180000 - MAX_GAP_MS);
+});
+
+test('再來一局：時制一樣，時間重新算', () => {
+  const t = timed({ rand: counting() });
+  const { net, host, guest } = t;
+  play(t, 'e2e4', 'e7e5');
+  t.wait(50000);
+  host.resign();
+  net.flush();
+  host.rematch();
+  guest.rematch();
+  net.flush();
+  for (const s of [host, guest]) {
+    assert.deepEqual(s.timeControl, BLITZ);
+    assert.deepEqual(s.clocks, { w: 180000, b: 180000 });
+    assert.equal(s.ticking, null);
+  }
+});
+
+test('加入者沒收到再來一局的 GAME_START 就斷線：重連後用新局的時間，不會帶到上一局剩下的', () => {
+  const t = timed({ rand: counting() });
+  const { net, host, guest, hostEnd } = t;
+  play(t, 'e2e4', 'e7e5', 'g1f3');
+  t.wait(100000);
+  guest.resign();
+  net.flush();
+  assert.equal(guest.clocks.b, 80000);
+  guest.rematch();
+  net.flush();
+  host.rematch();
+  hostEnd.cut();
+  net.flush();
+  reconnect(net, host, guest);
+  for (const s of [host, guest]) {
+    assert.equal(s.game.v, 0);
+    assert.deepEqual(s.clocks, { w: 180000, b: 180000 });
+  }
+});
+
+test('不計時的對局：沒有棋鐘，SYNC 的時間是 null', () => {
+  const t = setup();
+  const { net, host, guest, hostEnd } = t;
+  play(t, 'e2e4', 'e7e5');
+  assert.equal(host.clocks, null);
+  assert.equal(host.ticking, null);
+  host.tick();
+  assert.equal(host.game.over, false);
+  hostEnd.cut();
+  net.flush();
+  const again = reconnect(net, host, guest);
+  assert.equal(again.hostEnd.sent.find(m => m.type === 'SYNC').clock, null);
+  assert.equal(host.clocks, null);
+  const { clocks, ...old } = host.snapshot();   // 里程碑 4 的存檔沒有 clocks
+  const restored = new Session({ role: 'host', peerId: 'p2pchess-K7M2QX', restore: old });
+  assert.equal(restored.clocks, null);
+  assert.deepEqual(restored.game.history(), ['e4', 'e5']);
 });

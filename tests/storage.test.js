@@ -37,6 +37,12 @@ test('存檔：照房間碼和角色分開存，讀回來一樣', () => {
   assert.ok(loadGame('K7M2QX', 'host'), '另一個角色的存檔還在');
 });
 
+test('有計時的棋局：時制和雙方剩下的時間一起存', () => {
+  const timed = save({ timeControl: { initial: 180000, increment: 2000 }, clocks: { w: 175000, b: 180000 } });
+  saveGame(timed, 1000);
+  assert.deepEqual(loadGame('K7M2QX', 'guest'), { ...timed, version: 1, savedAt: 1000 });
+});
+
 test('看不懂、版本不對、跟 key 對不上的存檔都當作沒有', () => {
   localStorage.setItem('p2pchess:K7M2QX:guest', '{壞掉的');
   assert.equal(loadGame('K7M2QX', 'guest'), null);
@@ -45,6 +51,8 @@ test('看不懂、版本不對、跟 key 對不上的存檔都當作沒有', () 
   localStorage.setItem('p2pchess:K7M2QX:guest', JSON.stringify({ ...save({ roomCode: 'ABCDEF' }), version: 1, savedAt: 1 }));
   assert.equal(loadGame('K7M2QX', 'guest'), null);
   localStorage.setItem('p2pchess:K7M2QX:guest', JSON.stringify({ ...save({ myColor: 'x' }), version: 1, savedAt: 1 }));
+  assert.equal(loadGame('K7M2QX', 'guest'), null);
+  localStorage.setItem('p2pchess:K7M2QX:guest', JSON.stringify({ ...save({ timeControl: { initial: '5' } }), version: 1, savedAt: 1 }));
   assert.equal(loadGame('K7M2QX', 'guest'), null);
 });
 

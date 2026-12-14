@@ -25,7 +25,13 @@
 // - 對局中收到對不上的事件（編號跳號、同一個編號內容不同、不合法）也送 SYNC。等對方的 SYNC 時鎖住操作，
 //   收到的事件一律忽略（對方的 SYNC 已經包含了）。收到 SYNC 時自己還沒送過，就先回送一份
 // - 斷線超過 ABANDON_MS，可以宣告勝利或和棋結束（ABANDON 事件，不送出，等重連時隨 SYNC 給對方）
+//
+// 棋鐘（第 7 節）：
+// - 各管自己的時間：自己的時間用完由自己送 FLAG（tick）；對手的時間只是估計，倒數到 0 也不判輸，等對方送
+// - 走子時帶上自己剩下的時間，對方直接採用（不能比上次回報的多，由 game.js 檢查）；SYNC 也帶自己剩下的時間
+// - 連線正常、沒在同步、棋局還沒結束時才跑，輪到誰跑誰的；斷線、同步時雙方都停
 import { Game, opposite, mergeLogs, sameEvent, sameLog } from './game.js';
+import { Clock } from './clock.js';
 import {
   PROTO, APP_VERSION, EVENT_TYPES, EMOTES, MAX_CHAT_LENGTH, randomBytes as defaultRandomBytes,
   newGameId, newToken, eventToMessage, messageToEvent,
@@ -64,6 +70,7 @@ export class Session {
   #link = null;         // 對手那條連線
   #peerPeerId = null;   // 對手的 peer id（HELLO 交換來的；重連一律由加入者連房主的固定 id，目前只是記著）
   #game = null;
+  #clock = null;        // 棋鐘（clock.js），不計時是 null
   #myColor = null;
   #gameId = null;
   #token = null;
@@ -76,7 +83,7 @@ export class Session {
   #notice = null;
   #chat = [];
   #chatSeq = 0;
-  #syncing = null;          // 送出 SYNC、等對方的 SYNC 時：{ gameId, events } 是自己送出的那份
+  #syncing = null;          // 送出 SYNC、等對方的 SYNC 時：{ gameId, events, clock } 是自己送出的那份
   #disconnectedAt = null;   // 斷線的時間（#now() 的值）
 
   /**
@@ -89,11 +96,11 @@ export class Session {
    * @param {(session: Session) => void} [o.onChange] 狀態有變就呼叫，畫面據此重畫
    * @param {number} [o.proto] 協定版本，只有測試「對方版本比較舊」時才換
    * @param {object} [o.restore] 從存檔恢復（snapshot() 的內容）：直接進入 disconnected，等連線
-   * @param {() => number} [o.now] 現在的時間（毫秒），測試時可以換
+   * @param {() => number} [o.now] 現在的時間（毫秒），給棋鐘和斷線計時用。只會往前走，不受使用者調系統時間影響；測試時可以換
    */
   constructor({
     role, peerId, color = 'random', timeControl = null, randomBytes = defaultRandomBytes, onChange = () => {},
-    proto = PROTO, restore = null, now = () => Date.now(),
+    proto = PROTO, restore = null, now = () => performance.now(),
   }) {
     if (role !== 'host' && role !== 'guest') throw new Error(`role 只能是 host 或 guest：${role}`);
     this.#role = role;
@@ -105,11 +112,12 @@ export class Session {
     this.#onChange = onChange;
     this.#now = now;
     if (restore) {
-      this.#game = new Game({ events: restore.events });   // 紀錄不合法會丟錯，由呼叫的人處理
+      this.#timeControl = restore.timeControl ?? null;
+      this.#game = new Game({ events: restore.events, timeControl: this.#timeControl });   // 紀錄不合法會丟錯，由呼叫的人處理
+      this.#setClock(restore.clocks);
       this.#gameId = restore.gameId;
       this.#myColor = restore.myColor;
       this.#token = restore.token;
-      this.#timeControl = restore.timeControl ?? null;
       this.#status = 'disconnected';
       this.#disconnectedAt = now();
     }
@@ -128,7 +136,11 @@ export class Session {
   get syncing() { return this.#syncing !== null; }
   /** 有一條連線接著（可能還在交換 HELLO、SYNC） */
   get linked() { return !!this.#link && this.#links.has(this.#link); }
-  /** 斷線的時間（毫秒），沒斷線是 null */
+  /** 雙方剩下的毫秒數 { w, b }，不計時是 null。對手的是這邊估計的，收到棋步、同步時才校正 */
+  get clocks() { return this.#clock?.left ?? null; }
+  /** 時間正在跑的一方；停著、不計時是 null */
+  get ticking() { return this.#clock?.running ?? null; }
+  /** 斷線的時間（now() 的值），沒斷線是 null */
   get disconnectedAt() { return this.#disconnectedAt; }
 
   /** 存檔用（第 8 節）：開局之後才有 */
@@ -136,7 +148,7 @@ export class Session {
     if (!this.#game || !this.#token) return null;
     return {
       role: this.#role, gameId: this.#gameId, myColor: this.#myColor, token: this.#token,
-      timeControl: this.#timeControl, events: this.#game.events,
+      timeControl: this.#timeControl, events: this.#game.events, clocks: this.clocks,
     };
   }
 
@@ -216,14 +228,24 @@ export class Session {
 
   /* ─── 自己的操作：成功回傳 true ─── */
 
+  /**
+   * 棋鐘走到現在；自己的時間用完就判超時、送出 FLAG。棋鐘在跑的時候外面要一直呼叫（至少每秒一次）。
+   * 會影響勝負的操作（走子、要求和棋、同意和棋、同意悔棋）也先呼叫一次，免得時間用完了還搶在前面
+   */
+  tick() {
+    this.#clock?.tick();
+    if (this.#clock?.expired && this.#clock.running === this.#myColor) this.#act(this.#game.flag());
+  }
+
   /** 走一步 */
   move(uci) {
-    if (!this.canMove) return false;
-    return this.#act(this.#game.move(uci, null));   // 不計時：clock 是 null（棋鐘在里程碑 5）
+    this.tick();
+    return this.canMove && this.#act(this.#game.move(uci, this.clocks?.[this.#myColor] ?? null));
   }
 
   /** 要求和棋（三次重複、50 回合） */
   claimDraw() {
+    this.tick();
     return this.canMove && this.#act(this.#game.claimDraw());
   }
 
@@ -245,6 +267,7 @@ export class Session {
 
   /** 同意對方的提和。雙方同時提和時，加入者不能同意，要等房主送來的 ACCEPT_DRAW */
   acceptDraw() {
+    this.tick();
     if (!this.#inGame || this.#offer.peer === null || this.#offer.me !== null) return false;
     return this.#act(this.#game.acceptDraw(this.#myColor));
   }
@@ -269,6 +292,7 @@ export class Session {
   }
 
   acceptUndo() {
+    this.tick();
     if (!this.#inGame || this.#undo.peer === null) return false;
     return this.#act(this.#game.acceptUndo(opposite(this.#myColor)));
   }
@@ -473,10 +497,10 @@ export class Session {
   /** 送出自己的 SYNC（整份事件紀錄），鎖住操作等對方的 SYNC */
   #startSync() {
     if (this.#syncing) return;
-    this.#syncing = { gameId: this.#gameId, events: this.#game.events };
+    this.#syncing = { gameId: this.#gameId, events: this.#game.events, clock: this.clocks?.[this.#myColor] ?? null };
     this.#clearRequests();
-    this.#send({ type: 'SYNC', gameId: this.#gameId, events: this.#syncing.events, clock: null });
-    this.#changed();
+    this.#send({ type: 'SYNC', ...this.#syncing });
+    this.#changed();   // 棋鐘也跟著停
   }
 
   /** 收到對方的 SYNC：自己還沒送過就先回送，然後合併。兩邊用一樣的兩份紀錄算，結果必定一樣 */
@@ -489,16 +513,19 @@ export class Session {
     const [host, guest] = this.#role === 'host' ? [mine, msg] : [msg, mine];
     // 不同局：以房主的為準（新局只有房主能開；房主會先補送 GAME_START）
     if (host.gameId !== this.#gameId) return this.#fail('protocol');
-    const events = host.gameId === guest.gameId ? mergeLogs(host.events, guest.events) : host.events;
+    const sameGame = host.gameId === guest.gameId;
+    const events = sameGame ? mergeLogs(host.events, guest.events) : host.events;
     let game;
     try {
-      game = new Game({ events });
+      game = new Game({ events, timeControl: this.#timeControl });
     } catch {
       return this.#fail('desync');   // 合併後不合法（例如雙方的程式版本不一樣）
     }
     const changed = !sameLog(game.events, this.#game.events);
     const reconnected = this.#status === 'disconnected';
     this.#game = game;
+    const hostColor = this.#role === 'host' ? this.#myColor : opposite(this.#myColor);
+    this.#setClock({ [hostColor]: host.clock, [opposite(hostColor)]: sameGame ? guest.clock : null });   // 不同局：加入者報的是上一局的時間
     this.#status = 'playing';
     this.#disconnectedAt = null;
     this.#clearRequests();
@@ -581,6 +608,7 @@ export class Session {
     this.#status = 'disconnected';
     this.#syncing = null;
     this.#clearRequests();
+    this.#runClock();
   }
 
   /** 自己產生的事件：送出去。e 是 null（不合法）時什麼都不做，回傳 false */
@@ -592,8 +620,9 @@ export class Session {
     return true;
   }
 
-  /** 套用一個事件（自己的或對方的）之後：清掉失效的請求、更新提示 */
+  /** 套用一個事件（自己的或對方的）之後：更新棋鐘、清掉失效的請求、更新提示 */
   #afterEvent(e) {
+    this.#clock?.apply(e);
     const mine = e.by === this.#myColor;
     if (this.#game.over || e.type === 'ACCEPT_UNDO') {
       this.#offer = noRequest();
@@ -608,12 +637,28 @@ export class Session {
 
   /** 開新局（第一局或再來一局）：清掉上一局的請求和提示，聊天留著 */
   #newGame() {
-    this.#game = new Game();
+    this.#game = new Game({ timeControl: this.#timeControl });
+    this.#setClock(null);
     this.#offer = noRequest();
     this.#undo = noRequest();
     this.#rematch = { me: false, peer: false };
     this.#blocked = {};
     this.#notice = null;
+  }
+
+  /**
+   * 重設棋鐘（停著）：開新局、從存檔恢復、同步之後。雙方剩下的時間照 left，但不能比紀錄裡最後回報的多；
+   * 沒有（或看不懂）就照紀錄裡最後回報的
+   */
+  #setClock(left) {
+    const last = this.#game.clocks;   // 不計時是 null
+    const pick = c => (Number.isSafeInteger(left?.[c]) && left[c] >= 0 ? Math.min(left[c], last[c]) : last[c]);
+    this.#clock = last && new Clock({ w: pick('w'), b: pick('b') }, this.#now);
+  }
+
+  /** 棋鐘照現在的狀態跑：可以下棋時輪到誰就跑誰的，其他時候（斷線、同步中、結束了）雙方都停 */
+  #runClock() {
+    this.#clock?.run(this.#inGame ? this.#game.onClock : null);
   }
 
   #clearRequests() {
@@ -652,6 +697,7 @@ export class Session {
   }
 
   #changed() {
+    this.#runClock();
     this.#onChange(this);
   }
 }

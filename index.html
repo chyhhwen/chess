@@ -39,6 +39,9 @@
         <label><input type="radio" name="color" value="w"><span>白方</span></label>
         <label><input type="radio" name="color" value="b"><span>黑方</span></label>
       </fieldset>
+      <fieldset class="seg" id="create-time">
+        <legend>時制（分鐘＋每步加秒）</legend>
+      </fieldset>
       <button type="button" class="btn primary" id="create">建立房間</button>
     </section>
     <form class="card" id="join-form" aria-labelledby="join-title" novalidate>
@@ -52,6 +55,9 @@
     <section class="card" aria-labelledby="local-title">
       <h2 id="local-title">本機對下</h2>
       <p>同一台裝置，兩個人輪流下。</p>
+      <fieldset class="seg" id="local-time">
+        <legend>時制（分鐘＋每步加秒）</legend>
+      </fieldset>
       <button type="button" class="btn" id="local">開始</button>
     </section>
   </div>
@@ -62,6 +68,7 @@
     <h2 id="waiting-title" tabindex="-1">房間建立好了</h2>
     <p>把邀請連結傳給朋友，對方打開就會自動加入。也可以直接告訴對方房間碼。</p>
     <p class="room-code" id="room-code"></p>
+    <p id="waiting-time"></p>
     <div class="link-row">
       <input class="field" id="invite-link" readonly aria-label="邀請連結">
       <button type="button" class="btn primary" id="copy">複製連結</button>
@@ -98,9 +105,9 @@
 
 <main class="layout" id="game" hidden>
   <section class="board-area" aria-label="對局">
-    <div class="player" id="player-top"><svg class="piece" aria-hidden="true"><use></use></svg><span class="name"></span><span class="bubble" hidden></span></div>
+    <div class="player" id="player-top"><svg class="piece" aria-hidden="true"><use></use></svg><span class="name"></span><span class="bubble" hidden></span><span class="clock" role="timer" hidden></span></div>
     <div id="board"></div>
-    <div class="player" id="player-bottom"><svg class="piece" aria-hidden="true"><use></use></svg><span class="name"></span><span class="bubble" hidden></span></div>
+    <div class="player" id="player-bottom"><svg class="piece" aria-hidden="true"><use></use></svg><span class="name"></span><span class="bubble" hidden></span><span class="clock" role="timer" hidden></span></div>
   </section>
   <aside class="panel">
     <p class="status" id="status" aria-live="polite"></p>
@@ -117,7 +124,7 @@
     <div class="actions" id="after" hidden>
       <button type="button" class="btn primary" id="rematch">再來一局</button>
     </div>
-    <h2 class="panel-title">棋譜</h2>
+    <h2 class="panel-title moves-title">棋譜<span id="time-control"></span></h2>
     <ol class="moves" id="moves"></ol>
     <div class="actions">
       <button type="button" class="btn" id="pgn">匯出 PGN</button>
@@ -140,8 +147,8 @@
 <dialog class="dialog" id="pgn-dialog" aria-labelledby="pgn-title">
   <form method="dialog" class="dialog-box">
     <h2 id="pgn-title">匯出 PGN</h2>
-    <p class="dialog-lead">PGN 是通用的棋譜格式，可以貼到 lichess、chess.com 或其他棋譜軟體。裡面只有棋步、日期和網站網址，沒有個人資料。</p>
-    <textarea class="field pgn-text" id="pgn-text" rows="9" readonly spellcheck="false" aria-label="PGN 棋譜"></textarea>
+    <p class="dialog-lead">PGN 是通用的棋譜格式，可以貼到 lichess、chess.com 或其他棋譜軟體。裡面只有棋步、日期和網站網址（有計時的話還有時制和每步的剩餘時間），沒有個人資料。</p>
+    <textarea class="field pgn-text" id="pgn-text" rows="12" readonly spellcheck="false" aria-label="PGN 棋譜"></textarea>
     <div class="actions">
       <button type="button" class="btn primary" id="pgn-copy" autofocus>複製</button>
       <button type="button" class="btn" id="pgn-download">下載 .pgn</button>

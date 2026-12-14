@@ -2,9 +2,9 @@
 // 純函式，不碰 DOM 和網路，可以用 node --test 測。
 
 /** 協定版本：訊息格式一改就加 1。雙方不同時，版本舊的一方會被提示重新整理 */
-export const PROTO = 3;
+export const PROTO = 4;
 /** 程式版本，只放在 HELLO 裡方便除錯 */
-export const APP_VERSION = '0.4.0';
+export const APP_VERSION = '0.5.0';
 /** 房主的 peer id 前綴，避免跟別人的 PeerJS 專案撞名 */
 export const PEER_PREFIX = 'p2pchess-';
 /** 對方送來的訊息最多幾個字元。SYNC 會帶整份事件紀錄，留寬一點 */
@@ -69,8 +69,8 @@ const GAME_ID = text(/^[0-9a-f]{16}$/);
 const TOKEN = text(/^[0-9a-f]{32}$/);
 const CHAT_TEXT = v => typeof v === 'string' && v.length <= MAX_CHAT_LENGTH && v.trim() !== '';
 const COLOR = oneOf('w', 'b');
-/** 時制：null 是不計時；{ initial, increment } 單位是毫秒（棋鐘在里程碑 5） */
-const TIME_CONTROL = nullOr(v => isObject(v) && int(1)(v.initial) && int(0)(v.increment));
+/** 時制格式對不對：null 是不計時；{ initial, increment } 單位是毫秒 */
+export const isTimeControl = nullOr(v => isObject(v) && int(1)(v.initial) && int(0)(v.increment));
 
 /**
  * 事件紀錄裡每種事件的欄位（game.js 開頭有說明）。by 是送出的一方；
@@ -82,6 +82,7 @@ const LOG_FIELDS = {
   ACCEPT_DRAW: { ply: int(0), by: COLOR },
   CLAIM_DRAW: { ply: int(0), reason: oneOf('threefold', 'fifty'), by: COLOR },
   RESIGN: { ply: int(0), by: COLOR },
+  FLAG: { ply: int(0), by: COLOR },
   ABANDON: { ply: int(0), outcome: oneOf('win', 'draw'), by: COLOR },
 };
 
@@ -108,7 +109,7 @@ const FIELDS = {
     token: optional(TOKEN),
   },
   ROOM_FULL: {},
-  GAME_START: { gameId: GAME_ID, color: oneOf('w', 'b'), timeControl: TIME_CONTROL, token: TOKEN },   // color：加入者執的顏色
+  GAME_START: { gameId: GAME_ID, color: oneOf('w', 'b'), timeControl: isTimeControl, token: TOKEN },   // color：加入者執的顏色
   MOVE: { v: int(1), ply: int(1), uci: UCI, clock: nullOr(int(0)) },
   OFFER_DRAW: { ply: int(0) },
   ACCEPT_DRAW: { v: int(1), ply: int(0) },
@@ -118,10 +119,11 @@ const FIELDS = {
   ACCEPT_UNDO: { v: int(1), ply: int(0) },
   DECLINE_UNDO: { ply: int(1) },
   RESIGN: { v: int(1), ply: int(0) },
+  FLAG: { v: int(1), ply: int(0) },   // 自己的時間用完
   REMATCH_OFFER: {},
   REMATCH_ACCEPT: {},
   CHAT: { text: optional(CHAT_TEXT), emote: optional(oneOf(...EMOTES)) },
-  SYNC: { gameId: GAME_ID, events: EVENT_LOG, clock: nullOr(int(0)) },   // clock：自己剩下的毫秒數（棋鐘在里程碑 5，現在都是 null）
+  SYNC: { gameId: GAME_ID, events: EVENT_LOG, clock: nullOr(int(0)) },   // clock：自己剩下的毫秒數，不計時是 null
   LEAVE: {},
   PING: { t: int(0) },   // 偵測斷線（net.js 自己處理，不會交給 session.js）
   PONG: { t: int(0) },
@@ -133,7 +135,7 @@ const WHOLE = {
 };
 
 /** 事件：會改變棋局狀態、要加進事件紀錄的訊息 */
-export const EVENT_TYPES = new Set(['MOVE', 'ACCEPT_UNDO', 'ACCEPT_DRAW', 'CLAIM_DRAW', 'RESIGN']);
+export const EVENT_TYPES = new Set(['MOVE', 'ACCEPT_UNDO', 'ACCEPT_DRAW', 'CLAIM_DRAW', 'RESIGN', 'FLAG']);
 
 /**
  * 對方送來的原始字串 → 驗證過的訊息物件，只留認得的欄位；格式不對回傳 null。

@@ -4,12 +4,12 @@
 // localStorage 的 key 是 p2pchess:<房間碼>:<角色>，值是 Session.snapshot() 加上 roomCode、savedAt。
 // 同一個瀏覽器開兩個分頁測試（一個房主、一個加入者）時才不會互相覆蓋。
 // sessionStorage 每個分頁各自獨立、重新整理後還在，用來記「這個分頁是哪一盤」，重新整理後自動接回去。
-import { parseRoomCode } from './protocol.js';
+import { parseRoomCode, isTimeControl } from './protocol.js';
 
 const PREFIX = 'p2pchess:';
 const TAB_KEY = `${PREFIX}tab`;
 const GAME_KEY = /^p2pchess:([A-Z0-9]{6}):(host|guest)$/;
-/** 存檔格式的版本：格式一改就加 1，看不懂的舊存檔直接丟掉 */
+/** 存檔格式的版本：改到讀不懂舊存檔時加 1，舊的直接丟掉（只是多了欄位、舊存檔還能用就不用加） */
 const VERSION = 1;
 
 /** 超過這麼久的存檔不自動接回去，改在大廳問要不要繼續（第 8 節） */
@@ -39,7 +39,7 @@ function parseSave(raw, code, role) {
   }
   const ok = s && typeof s === 'object' && s.version === VERSION && s.roomCode === code && s.role === role
     && Number.isFinite(s.savedAt) && typeof s.gameId === 'string' && typeof s.token === 'string'
-    && (s.myColor === 'w' || s.myColor === 'b') && Array.isArray(s.events);
+    && (s.myColor === 'w' || s.myColor === 'b') && isTimeControl(s.timeControl ?? null) && Array.isArray(s.events);
   return ok ? s : null;
 }
 

@@ -1,10 +1,13 @@
 // 進入點：大廳、等待對手、連線中、錯誤提示、對局（畫面流程見架構文件第 11 節）。
-// 本機對下直接用 Game；線上對局用 Session（協定）＋ net.js（PeerJS）＋ storage.js（存檔）；聊天的畫面在 chat.js。
+// 本機對下直接用 Game ＋ Clock；線上對局用 Session（協定）＋ net.js（PeerJS）＋ storage.js（存檔）；聊天的畫面在 chat.js。
 //
 // 斷線重連（第 8 節）：線上對局開局後每次棋局有變就存檔，這個分頁是哪一盤記在 sessionStorage。
 // 重新整理後自動接回（存檔超過 24 小時改在大廳問）；連線斷了由加入者一直重連，房主等著。
 // 同一盤棋只能在一個分頁開著（Web Locks），不然兩個分頁會互相把對方擠掉。
+//
+// 棋鐘：時間在 clock.js 算，這裡照顯示的數字什麼時候會變排計時器（renderClocks），時間到由 clockTick 判超時。
 import { Game, opposite } from './game.js';
+import { Clock, TIME_CONTROLS, LOW_MS, timeControlName, timeControlText, formatClock, untilNextChange } from './clock.js';
 import { Board, SIDE_NAMES } from './board.js';
 import { symbolSheet, standaloneSvg, iconSheet } from './sprite.js';
 import { PIECES, PALETTES } from '../pieces/cats.js';
@@ -17,6 +20,8 @@ import { saveGame, loadGame, removeGame, listGames, getTab, setTab, clearTab, AU
 
 /** 加入者重連時，每次嘗試最多等多久（第 8 節） */
 const REJOIN_TIMEOUT = 10000;
+/** 棋鐘在跑的時候，隔這麼久把剩下的時間存一次（棋局有變、切到背景、關分頁時另外會存） */
+const CLOCK_SAVE_MS = 5000;
 
 /** 本機對下的結果（用白方、黑方稱呼） */
 const RESULT_TEXT = {
@@ -30,12 +35,14 @@ const RESULT_TEXT = {
   fifty: () => '連續 50 回合沒有吃子或動兵，要求和棋成立',
   agreement: () => '雙方同意和棋',
   abandon: () => '斷線太久，以和棋結束',
+  timeout: r => (r.winner ? `${SIDE_NAMES[opposite(r.winner)]}時間到，${SIDE_NAMES[r.winner]}勝` : '時間到，但另一方的子力不可能將死，和棋'),
 };
 /** 線上對局分出勝負時改用「你」「對手」稱呼：[自己贏, 自己輸]；和棋跟本機一樣 */
 const ONLINE_RESULT = {
   checkmate: ['將死對手，你贏了', '你被將死了，對手贏了'],
   resign: ['對手投降，你贏了', '你投降了，對手贏了'],
   abandon: ['對手斷線太久，你宣告勝利', '你斷線太久，對手宣告勝利'],
+  timeout: ['對手時間到，你贏了', '你的時間到了，對手贏了'],
 };
 const CLAIM_TEXT = { threefold: '三次重複局面', fifty: '50 回合規則' };
 /** Session.notice → 提示文字 */
@@ -76,6 +83,7 @@ const SCREENS = ['lobby', 'waiting', 'connecting', 'error', 'game'];
 let screen = null;          // 目前的畫面
 let mode = null;            // 'local' | 'online' | null（大廳）
 let localGame = null;       // 本機對下的棋局
+let localClock = null;      // 本機對下的棋鐘，不計時是 null
 let session = null;         // 線上對局（Session）
 let net = null;             // hostRoom／joinRoom 給的東西，離開時呼叫 close()
 let roomCode = null;
@@ -88,10 +96,13 @@ let gameDate = new Date();  // 這一局開始的時間（PGN 的 Date、下載�
 let pgnFile = '';           // 匯出對話框裡那份 PGN 的檔名（對話框開著時對手同意再來一局，也還是舊的那局）
 let boardKey = '';          // 棋盤上次畫的狀態：沒變就不重畫（聊天、請求也會觸發 render，重畫會關掉升變選單）
 let requestsKey = '';
+let resumeKey = '';         // 大廳「還沒下完的棋」上次畫的內容
+let clockTimer = null;      // 下一次更新棋鐘（clockTick）
 let rejoin = null;          // 進行中的重試（keepTrying）：加入者重連房主、房主重新登記房間碼
 let rejoinTries = 0;        // 已經失敗幾次（顯示用）
 let hosting = 'ready';      // 房主：'claiming' 正在拿回房間碼（重新整理之後）、'ready' 登記好了
 let savedJson = '';         // 上次存檔的內容：沒變就不重存
+let savedAt = 0;            // 上次存檔的時間（performance.now()）
 let lock = null;            // 這個分頁佔住的那盤棋：{ name, release }
 let abandonTimer = null;    // 斷線滿 2 分鐘時重畫，顯示「宣告勝利」
 let wakeLock = null;        // 螢幕喚醒鎖（WakeLockSentinel）
@@ -106,7 +117,7 @@ const board = new Board($('#board'), {
   targets: sq => currentGame().targets(sq),
   onMove: uci => {
     if (mode === 'online') session?.move(uci);
-    else localGame.move(uci);
+    else playLocal(g => g.move(uci, localClock ? localClock.left[g.turn] : null));
     render();
   },
 });
@@ -121,8 +132,14 @@ const chat = new ChatView({
 
 /* ─── 大廳 ─── */
 
-$('#create').addEventListener('click', () => createRoom($('input[name="color"]:checked').value));
-$('#local').addEventListener('click', startLocal);
+for (const id of ['create-time', 'local-time']) {
+  $(`#${id}`).insertAdjacentHTML('beforeend', TIME_CONTROLS.map((tc, i) =>
+    `<label><input type="radio" name="${id}" value="${i}"${i === 0 ? ' checked' : ''}><span>${timeControlName(tc)}</span></label>`).join(''));
+}
+const pickedTime = id => TIME_CONTROLS[$(`input[name="${id}"]:checked`).value];
+
+$('#create').addEventListener('click', () => createRoom($('input[name="color"]:checked').value, pickedTime('create-time')));
+$('#local').addEventListener('click', () => startLocal(pickedTime('local-time')));
 $('#join-form').addEventListener('submit', e => {
   e.preventDefault();
   const input = $('#join-code');
@@ -188,24 +205,24 @@ $('#reload').addEventListener('click', () => location.reload());
 
 $('#claim').addEventListener('click', () => {
   if (mode === 'online') session?.claimDraw();
-  else localGame.claimDraw();
+  else playLocal(g => g.claimDraw());
   render();
 });
 $('#draw').addEventListener('click', () => {
   if (mode === 'online') session?.offerDraw();
-  else if (confirm('雙方同意和棋？')) localGame.acceptDraw(localGame.turn);
+  else if (confirm('雙方同意和棋？')) playLocal(g => g.acceptDraw(g.turn));
   render();
 });
 $('#undo').addEventListener('click', () => {
   if (mode === 'online') session?.requestUndo();
-  else localGame.acceptUndo(opposite(localGame.turn));   // 本機：收回上一步
+  else playLocal(g => g.acceptUndo(opposite(g.turn)));   // 本機：收回上一步
   render();
 });
 $('#resign').addEventListener('click', () => {
   if (mode === 'online') {
     if (confirm('確定要投降嗎？')) session?.resign();
   } else if (confirm(`${SIDE_NAMES[localGame.turn]}要投降嗎？`)) {
-    localGame.resign(localGame.turn);
+    playLocal(g => g.resign(g.turn));
   }
   render();
 });
@@ -233,8 +250,7 @@ $('#flip').addEventListener('click', () => {
 });
 $('#new').addEventListener('click', () => {
   if (localGame.v > 0 && !localGame.over && !confirm('放棄這一盤，開新局？')) return;
-  localGame = new Game();
-  gameDate = new Date();
+  newLocalGame(localGame.timeControl);
   render();
 });
 
@@ -293,9 +309,12 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
     wakeDenied = false;
     rejoin?.retryNow();
+  } else if (session) {
+    persist(session);   // 手機切到別的 App 之後，網頁可能直接被收掉：先存剩下的時間
   }
   updateWakeLock();
 });
+addEventListener('pagehide', () => { if (session) persist(session); });
 addEventListener('online', () => rejoin?.retryNow());
 // 從瀏覽器的上一頁快取回來：PeerJS 在離開時關掉了，重新載入讓存檔接回去
 addEventListener('pageshow', e => { if (e.persisted && mode === 'online') location.reload(); });
@@ -362,34 +381,47 @@ function toLobby() {
   closeOnline();
   mode = null;
   localGame = null;
+  localClock = null;
   roomCode = null;
   setHash(null);
   show('lobby');
   renderLobby();
 }
 
-function startLocal() {
+function startLocal(timeControl) {
   newFlow();
   closeOnline();
   mode = 'local';
-  localGame = new Game();
-  gameDate = new Date();
+  newLocalGame(timeControl);
   roomCode = null;
   orientation = 'w';
   show('game');
   render();
 }
 
-async function createRoom(color) {
+function newLocalGame(timeControl) {
+  localGame = new Game({ timeControl });
+  localClock = timeControl && new Clock(localGame.clocks);
+  gameDate = new Date();
+}
+
+/** 本機對下：對棋局做一件事（act 回傳事件，不合法是 null），棋鐘跟著更新。時間剛好用完的話先判超時 */
+function playLocal(act) {
+  const event = localClock?.expired ? localGame.flag() : act(localGame);
+  if (event) localClock?.apply(event);
+  localClock?.run(localGame.onClock);
+}
+
+async function createRoom(color, timeControl) {
   const signal = newFlow();
   closeOnline();
   mode = 'online';
   roomCode = null;
-  retry = () => createRoom(color);
+  retry = () => createRoom(color, timeControl);
   showConnecting('建立房間', '正在連到配對伺服器…');
   for (let i = 0; i < 5; i++) {   // 房間碼撞到別人正在用的就換一個
     const code = newRoomCode();
-    const s = new Session({ role: 'host', peerId: hostPeerId(code), color, onChange: changed });
+    const s = new Session({ role: 'host', peerId: hostPeerId(code), color, timeControl, onChange: changed });
     try {
       const room = await hostRoom(code, {
         onLink: link => s.attach(link),
@@ -530,7 +562,10 @@ function fail(err) {
 
 /* ─── 存檔、分頁鎖 ─── */
 
-/** 線上對局的存檔：開局之後棋局有變就存；離開、對手離開、出錯就刪掉（版本不同除外，重新整理之後還能接回） */
+/**
+ * 線上對局的存檔：開局之後棋局有變就存，棋鐘在跑的話也定時存剩下的時間；
+ * 離開、對手離開、出錯就刪掉（版本不同除外，重新整理之後還能接回）
+ */
 function persist(s) {
   if (!roomCode) return;
   if (s.status === 'left' || (s.status === 'error' && !VERSION_ERRORS[s.error])) {
@@ -548,6 +583,7 @@ function persist(s) {
     holdLock(roomCode, s.role);
   }
   savedJson = json;
+  savedAt = performance.now();
   saveGame({ ...snap, roomCode });
 }
 
@@ -593,7 +629,7 @@ async function renderLobby() {
     if (held.has(lockName(save.roomCode, save.role))) continue;
     let game;
     try {
-      game = new Game({ events: save.events });
+      game = new Game({ events: save.events, timeControl: save.timeControl });
     } catch {
       removeGame(save.roomCode, save.role);
       continue;
@@ -617,6 +653,10 @@ async function renderLobby() {
     li.append(info, actions);
     items.push(li);
   }
+  // 別的分頁在下棋時會一直存檔，每次都會跑到這裡：內容沒變就不重畫，按鈕才不會一直失去焦點
+  const key = items.map(li => li.outerHTML).join('');
+  if (key === resumeKey) return;
+  resumeKey = key;
   $('#resume').hidden = !items.length;
   $('#resume-list').replaceChildren(...items);
 }
@@ -683,6 +723,7 @@ function serverChanged(s, ok) {
 
 function showWaiting() {
   $('#room-code').textContent = `${roomCode.slice(0, 3)} ${roomCode.slice(3)}`;
+  $('#waiting-time').textContent = session.timeControl ? `時制 ${timeControlName(session.timeControl)}：${timeControlText(session.timeControl)}。` : '不計時。';
   $('#invite-link').value = inviteLink(roomCode);
   $('#share').hidden = typeof navigator.share !== 'function';
   $('#copy').textContent = '複製連結';
@@ -743,6 +784,7 @@ function render() {
   }
   renderHeader();
   renderPlayers(g);
+  renderClocks();
   renderStatus(g);
   renderRequests();
   renderControls(g);
@@ -776,14 +818,61 @@ function renderHeader() {
     : s.status === 'left' ? '對手已離開' : s.status === 'disconnected' ? '重新連線中' : '已斷線';
 }
 
+/** 上下兩個名牌，和坐在那裡的顏色 */
+function seats() {
+  return [[$('#player-top'), opposite(orientation)], [$('#player-bottom'), orientation]];
+}
+
 function renderPlayers(g) {
-  const seats = [[$('#player-top'), opposite(orientation)], [$('#player-bottom'), orientation]];
-  for (const [el, color] of seats) {
+  for (const [el, color] of seats()) {
     const who = mode === 'online' ? `${color === session.myColor ? '你' : '對手'}・` : '';
     el.querySelector('use').setAttribute('href', `#cat-${color}k`);
     el.querySelector('.name').textContent = `${who}${SIDE_NAMES[color]}`;
     el.classList.toggle('turn', !g.over && g.turn === color);
   }
+}
+
+/** 名牌右邊的棋鐘：在跑的那方反白，快沒時間變紅。排好計時器，數字下次會變的時候再更新 */
+function renderClocks() {
+  const online = mode === 'online';
+  const left = (online ? session?.clocks : localClock?.left) ?? null;
+  const running = (online ? session?.ticking : localClock?.running) ?? null;
+  for (const [el, color] of seats()) {
+    const clock = el.querySelector('.clock');
+    el.classList.toggle('timed', !!left);
+    clock.hidden = !left;
+    if (!left) continue;
+    const text = formatClock(left[color]);
+    if (clock.textContent !== text) clock.textContent = text;
+    clock.classList.toggle('running', color === running);
+    clock.classList.toggle('low', left[color] < LOW_MS);
+  }
+  clearTimeout(clockTimer);
+  // 對手的時間在這邊估計到 0 就停住，等對方送超時或棋步
+  if (running && (left[running] > 0 || !online || running === session.myColor)) {
+    clockTimer = setTimeout(clockTick, untilNextChange(left[running]));
+  }
+}
+
+/** 棋鐘走到現在：時間用完就判超時（連線對下只判自己的），隔一陣子存一次檔 */
+function clockTick() {
+  if (mode === 'online' && session) {
+    session.tick();
+    if (performance.now() - savedAt > CLOCK_SAVE_MS) persist(session);
+  } else if (mode === 'local' && localClock) {
+    localClock.tick();
+    if (localClock.expired) {
+      playLocal(g => g.flag());
+      render();
+    }
+  }
+  renderClocks();
+}
+
+/** 有計時但還沒開始扣時間（雙方的第一步）：說明時制，加入者這時才知道房主選了什麼 */
+function clockNote(g) {
+  const tc = g.timeControl;
+  return tc && !g.over && g.onClock === null ? `${timeControlName(tc)}：${timeControlText(tc)}。雙方各走一步之後開始計時。` : '';
 }
 
 function renderStatus(g) {
@@ -807,7 +896,7 @@ function renderStatus(g) {
 function localStatus(g) {
   const r = g.result;
   if (r) return [RESULT_TEXT[r.reason](r), '', 'over'];
-  return [g.inCheck ? `${SIDE_NAMES[g.turn]}被將軍了` : `輪到${SIDE_NAMES[g.turn]}`, '', ''];
+  return [g.inCheck ? `${SIDE_NAMES[g.turn]}被將軍了` : `輪到${SIDE_NAMES[g.turn]}`, clockNote(g), ''];
 }
 
 /** 線上對局：[狀態, 補充說明, 樣式] */
@@ -827,11 +916,11 @@ function onlineStatus(g) {
   if (s.status === 'left') return ['對手離開了', '', 'bad'];
   if (s.status === 'disconnected') {
     const why = s.role === 'host' ? '對手可能關掉了網頁，或網路斷了。' : '房主可能關掉了網頁，或網路斷了。';
-    return ['連線中斷', `${why}對手斷線 ${ABANDON_MS / 60000} 分鐘之後，可以宣告勝利。`, 'bad'];
+    return ['連線中斷', `${why}${g.timeControl ? '棋鐘暫停中。' : ''}對手斷線 ${ABANDON_MS / 60000} 分鐘之後，可以宣告勝利。`, 'bad'];
   }
   if (s.syncing) return ['正在同步棋局…', '', ''];
-  if (g.turn === s.myColor) return [g.inCheck ? '你被將軍了，輪到你' : '輪到你', '', ''];
-  return [g.inCheck ? '將軍！等對手走' : '等對手走', '', ''];
+  if (g.turn === s.myColor) return [g.inCheck ? '你被將軍了，輪到你' : '輪到你', clockNote(g), ''];
+  return [g.inCheck ? '將軍！等對手走' : '等對手走', clockNote(g), ''];
 }
 
 /** 提和／和棋、悔棋、投降（對局中），再來一局（線上、結束後） */
@@ -938,6 +1027,7 @@ function renderMoves(g) {
   for (let i = 0; i < sans.length; i += 2) {
     html += `<li><span class="no">${i / 2 + 1}.</span>${cell(i)}${cell(i + 1)}</li>`;
   }
+  $('#time-control').textContent = g.timeControl ? `時制 ${timeControlName(g.timeControl)}` : '';
   const list = $('#moves');
   list.innerHTML = html || '<li class="empty">還沒有棋步</li>';
   list.scrollTop = list.scrollHeight;

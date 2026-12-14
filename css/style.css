@@ -88,7 +88,7 @@ body {
 .lead { max-width: 36em; margin: -8px 0 0; color: var(--muted); text-align: center; }
 .cards {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));   /* 五個時制要排得進一列 */
   gap: 16px;
   width: min(100%, 960px);
 }
@@ -106,17 +106,18 @@ body {
 .card p { margin: 0; color: var(--muted); }
 .card > .btn { justify-self: start; min-width: 120px; }
 
-/* 三選一的顏色按鈕 */
+/* 連在一起的單選按鈕：顏色、時制 */
 .seg { display: flex; min-width: 0; margin: 0; padding: 0; border: 0; }
 .seg legend { margin-bottom: 6px; padding: 0; color: var(--muted); font-size: 13px; font-weight: 600; }
-.seg label { position: relative; flex: 1; }
+.seg label { position: relative; flex: 1 1 auto; }
 .seg input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
 .seg span {
   display: block;
-  padding: 8px 0;
+  padding: 8px 4px;
   border: 1px solid var(--line);
   background: var(--bg);
   text-align: center;
+  white-space: nowrap;
 }
 .seg label:first-of-type span { border-radius: 10px 0 0 10px; }
 .seg label:last-of-type span { border-radius: 0 10px 10px 0; }
@@ -195,8 +196,9 @@ body {
 .player .piece { width: 32px; height: 32px; flex: none; }
 .player .name { flex: none; white-space: nowrap; }
 .player.turn { color: var(--fg); }
-.player.turn::after {
+.player.turn:not(.timed)::after {   /* 有計時的話由棋鐘表示輪到誰 */
   content: "輪到";
+  flex: none;
   padding: 1px 8px;
   border-radius: 999px;
   background: var(--accent);
@@ -230,6 +232,25 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .bubble { animation: none; }
 }
+
+/* 名牌右邊的棋鐘：輪到的一方有外框，時間在跑就反白，剩不到 20 秒變紅 */
+.clock {
+  order: 4;
+  flex: none;
+  min-width: calc(6ch + 20px);   /* 0:09.9 放得下，數字變短時寬度不會跳 */
+  margin-left: auto;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--muted);
+  font: 700 clamp(16px, calc(var(--board-size) * 0.055), 20px)/32px ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace;
+  text-align: center;
+}
+.player.turn .clock { border-color: var(--accent); color: var(--fg); }
+.clock.low, .player.turn .clock.low { color: var(--danger); }
+.player.turn .clock.running { border-color: transparent; background: var(--accent); color: var(--accent-fg); }
+.player.turn .clock.running.low { background: var(--danger); }
 
 /* ═══ 棋盤 ═══ */
 .board {
@@ -373,6 +394,7 @@ body {
 .status.bad { color: var(--danger); }
 .note { margin: -6px 0 0; color: var(--muted); }
 .panel-title { margin: 0; color: var(--muted); font-size: 13px; font-weight: 600; }
+.moves-title { display: flex; justify-content: space-between; }
 
 .actions { display: flex; flex-wrap: wrap; gap: 8px; }
 

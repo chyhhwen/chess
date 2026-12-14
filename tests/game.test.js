@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Game, START_FEN, halfmoveClock, mergeLogs, sameEvent, sameLog } from '../js/game.js';
+import { Game, START_FEN, canMate, halfmoveClock, mergeLogs, sameEvent, sameLog } from '../js/game.js';
 
 const play = (g, ...ucis) => {
   for (const u of ucis) assert.ok(g.move(u), `走不了 ${u}`);
@@ -275,6 +275,130 @@ test('對手斷線太久：宣告勝利或和棋結束，也能重播', () => {
     { type: 'ABANDON', ply: 1, outcome: 'win', by: 'w' },
     { type: 'ABANDON', ply: 0, outcome: 'win', by: 'x' },
   ]) assert.equal(new Game().apply(bad), false, JSON.stringify(bad));
+});
+
+/* ─── 棋鐘（里程碑 5） ─── */
+
+const BLITZ = { initial: 180000, increment: 2000 };
+
+test('計時：雙方的第一步不扣時間也不加秒，黑方走完第一步才開始；之後每步加秒', () => {
+  const g = new Game({ timeControl: BLITZ });
+  assert.deepEqual(g.clocks, { w: 180000, b: 180000 });
+  assert.equal(g.onClock, null);
+  assert.equal(g.move('e2e4', 180000).clock, 180000);
+  assert.equal(g.onClock, null, '黑方的第一步也不計時');
+  assert.equal(g.move('e7e5', 180000).clock, 180000);
+  assert.equal(g.onClock, 'w');
+  assert.deepEqual(g.move('g1f3', 170500), { type: 'MOVE', ply: 3, uci: 'g1f3', clock: 172500, by: 'w' });
+  assert.equal(g.onClock, 'b');
+  assert.deepEqual(g.clocks, { w: 172500, b: 180000 });
+  assert.deepEqual(g.timeControl, BLITZ);
+  g.resign('w');
+  assert.equal(g.onClock, null, '結束了就不用扣');
+});
+
+test('計時：回報的時間不能比上次回報的多（加秒除外）', () => {
+  const g = new Game({ timeControl: BLITZ });
+  const mv = (ply, uci, clock, by) => g.apply({ type: 'MOVE', ply, uci, clock, by });
+  assert.equal(mv(1, 'e2e4', 182000, 'w'), false, '第一步不加秒');
+  for (const bad of [null, undefined, -1, 1.5, '180000', NaN]) assert.equal(mv(1, 'e2e4', bad, 'w'), false, String(bad));
+  assert.equal(g.v, 0);
+  assert.equal(mv(1, 'e2e4', 180000, 'w'), true);
+  assert.equal(mv(2, 'e7e5', 179000, 'b'), true);
+  assert.equal(mv(3, 'g1f3', 182001, 'w'), false);
+  assert.equal(mv(3, 'g1f3', 182000, 'w'), true, '沒用到時間，剛好加秒');
+  assert.equal(mv(4, 'b8c6', 181001, 'b'), false, '照黑方自己上次回報的算');
+  assert.equal(mv(4, 'b8c6', 181000, 'b'), true);
+});
+
+test('不計時的棋局：帶時間的棋步、超時都不收', () => {
+  const g = new Game();
+  assert.equal(g.clocks, null);
+  assert.equal(g.timeControl, null);
+  assert.equal(g.apply({ type: 'MOVE', ply: 1, uci: 'e2e4', clock: 1000, by: 'w' }), false);
+  play(g, 'e2e4', 'e7e5');
+  assert.equal(g.onClock, null);
+  assert.equal(g.flag(), null);
+});
+
+test('超時：只能由輪到的一方、開始計時之後；判對方贏，紀錄可以重播', () => {
+  const g = new Game({ timeControl: BLITZ });
+  g.move('e2e4', 180000);
+  assert.equal(g.flag(), null, '還在第一步，不計時');
+  g.move('e7e5', 180000);
+  assert.equal(g.apply({ type: 'FLAG', ply: 2, by: 'b' }), false, '沒在扣黑方的時間');
+  assert.equal(g.apply({ type: 'FLAG', ply: 1, by: 'w' }), false, 'ply 不對');
+  assert.deepEqual(g.flag(), { type: 'FLAG', ply: 2, by: 'w' });
+  assert.deepEqual(g.result, { winner: 'b', reason: 'timeout' });
+  assert.deepEqual(g.clocks, { w: 0, b: 180000 });
+  assert.equal(g.move('g1f3', 1000), null, '結束了');
+  const copy = new Game({ events: g.events, timeControl: BLITZ });
+  assert.deepEqual(copy.result, g.result);
+  assert.deepEqual(copy.clocks, g.clocks);
+  assert.throws(() => new Game({ events: g.events }), '時制不對就不合法');
+});
+
+test('超時但對方的子力不可能將死：和棋', () => {
+  const flagAfter = (fen, moves) => {
+    const g = new Game({ fen, timeControl: BLITZ });
+    for (const uci of moves) assert.ok(g.move(uci, 60000), uci);
+    g.flag();
+    return g.result;
+  };
+  assert.deepEqual(flagAfter('4k3/8/8/8/8/8/4P3/4K3 w - - 0 1', ['e2e4', 'e8e7']), { winner: null, reason: 'timeout' }, '白方超時，黑方只剩國王');
+  assert.deepEqual(flagAfter('4k3/8/8/8/8/8/4P3/4K3 w - - 0 1', ['e2e4', 'e8e7', 'e4e5']), { winner: 'w', reason: 'timeout' }, '黑方超時，白方還有兵');
+});
+
+test('子力可不可能將死對方：對方怎麼配合都算，只看子力', () => {
+  const can = (fen, color) => canMate(new Game({ fen: `${fen} w - - 0 1` }).board(), color);
+  const cases = [
+    ['4k3/8/8/8/8/8/8/R3K3', 'w', true, '城堡'],
+    ['4k3/8/8/8/8/8/P7/4K3', 'w', true, '兵可以升變'],
+    ['4k3/8/8/8/8/8/P7/4K3', 'b', false, '只剩國王'],
+    ['4k3/p7/8/8/8/8/8/1N2K3', 'w', true, '一個騎士對兵'],
+    ['q3k3/8/8/8/8/8/8/1N2K3', 'w', false, '一個騎士對皇后'],
+    ['r3k3/8/8/8/8/8/8/1N2K3', 'w', true, '一個騎士對城堡'],
+    ['q3k3/8/8/8/8/8/8/1N2K1N1', 'w', true, '兩個騎士'],
+    ['q3k3/8/8/8/8/8/8/1NB1K3', 'w', true, '騎士加主教'],
+    ['r3k3/8/8/8/8/8/8/2B1K3', 'w', false, '一個主教對城堡'],
+    ['1n2k3/8/8/8/8/8/8/2B1K3', 'w', true, '一個主教對騎士'],
+    ['2b1k3/8/8/8/8/8/8/2B1K3', 'w', true, '主教對異色格主教'],
+    ['4kb2/8/8/8/8/8/8/2B1K2R', 'b', false, '主教對同色格主教加城堡'],
+    ['q3k3/8/8/8/8/8/8/2B1KB2', 'w', true, '雙主教（不同色格）'],
+  ];
+  for (const [fen, color, expected, why] of cases) assert.equal(can(fen, color), expected, why);
+});
+
+test('悔棋不退還時間：換成要重走的一方，之後照剩下的時間算；退回第一步又變成不計時', () => {
+  const g = new Game({ timeControl: BLITZ });
+  g.move('e2e4', 180000);
+  g.move('e7e5', 180000);
+  g.move('g1f3', 150000);
+  g.acceptUndo('w');
+  assert.equal(g.onClock, 'w');
+  assert.deepEqual(g.clocks, { w: 152000, b: 180000 }, '上次回報的時間不會退回去');
+  assert.equal(g.move('f1c4', 152001), null);
+  assert.ok(g.move('f1c4', 140000));
+  g.acceptUndo('w');
+  g.acceptUndo('w');
+  assert.equal(g.ply, 0);
+  assert.equal(g.onClock, null);
+  assert.deepEqual(g.move('d2d4', 130000).clock, 130000, '又是第一步：不加秒');
+});
+
+test('PGN：有計時的話附上時制和每步剩餘時間，黑方的步也寫編號；超時註明 Termination', () => {
+  const g = new Game({ timeControl: BLITZ });
+  for (const [uci, left] of [['e2e4', 180000], ['e7e5', 180000], ['g1f3', 175900]]) g.move(uci, left);
+  g.flag();
+  const pgn = g.pgn();
+  assert.match(pgn, /\[Result "1-0"\]\n\[TimeControl "180\+2"\]\n\[Termination "time forfeit"\]\n\n/);
+  assert.equal(pgn.split('\n\n')[1].replace(/\n/g, ' ').trim(),
+    '1. e4 {[%clk 0:03:00]} 1... e5 {[%clk 0:03:00]} 2. Nf3 {[%clk 0:02:57]} 1-0');
+  for (const line of pgn.split('\n')) assert.ok(line.length <= 79, line);
+  assert.doesNotMatch(new Game().pgn(), /TimeControl|clk|Termination/, '不計時就跟原本一樣');
+  const long = new Game({ timeControl: { initial: 90 * 60000, increment: 0 } });
+  long.move('e2e4', 90 * 60000);
+  assert.match(long.pgn(), /\[TimeControl "5400\+0"\][\s\S]*1\. e4 \{\[%clk 1:30:00\]\} \*/);
 });
 
 const ev = (type, ply, by, extra = {}) => ({ type, ply, by, ...extra });
