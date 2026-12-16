@@ -112,6 +112,8 @@ export class Game {
   get over() { return this.#result !== null; }
   get inCheck() { return this.#chess.inCheck(); }
   get lastMove() { return this.#last && { ...this.#last }; }
+  /** 現在這個局面含現在出現過幾次（判重複局面用的同一個計數）；AI 的盤面編碼要用 */
+  get repeats() { return this.#repeats(); }
   get timeControl() { return this.#timeControl && { ...this.#timeControl }; }
   /** 雙方最後一次回報的剩餘時間（還沒走過就是一開始的時間），不計時是 null。悔棋不退還，不會跟著退回 */
   get clocks() { return this.#clocks && { ...this.#clocks }; }

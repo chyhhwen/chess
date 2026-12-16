@@ -16,12 +16,12 @@
 - 斷線重連後恢復棋局
 - 桌機與手機都能玩（單一 RWD 介面）
 - 貓貓棋子：畫風沿用 Yarncat 的像素貓（見第 10 節）
+- 跟電腦下（進行中，見第 13 節里程碑 7）：模型由另一個專案 chess-zero 自我對弈訓練，匯出 ONNX，在瀏覽器的 Web Worker 裡跑，不需要後端
 
 **不做**
 - 帳號、積分、排行榜
 - 觀戰（第一版）
 - 防作弊（P2P 本質上做不到，見第 9 節）
-- AI 對手
 - Premove（第一版）
 
 ---
@@ -318,6 +318,7 @@
 │   ├── board.js        # 棋盤繪製、拖放／點擊走子、升變選單
 │   ├── sprite.js       # 長方形資料轉 SVG：4 鄰描邊、依光源自動上亮暗色；棋子置中，表情照固定畫框
 │   ├── clock.js        # 棋鐘：時制選項、雙方剩下的時間、顯示格式（純計算，不碰 DOM）
+│   ├── ai-encode.js    # AI 的盤面編碼（20 張 8×8 平面）和走法編號（4672 種），跟 chess-zero 的 Rust 一致（純函式）
 │   ├── chat.js         # 聊天畫面：聊天紀錄、表情按鈕、名牌旁的對話泡泡（訊息收送在 session.js）
 │   └── storage.js      # localStorage／sessionStorage 存取（全部包 try/catch）
 ├── pieces/
@@ -332,7 +333,9 @@
 ├── tools/
 │   ├── serve.mjs       # 本機開發用的靜態伺服器（只聽 127.0.0.1）
 │   └── pieces.html     # 棋子、表情預覽頁
-└── tests/              # node --test：game.js、clock.js、protocol.js、session.js、storage.js、棋子和表情資料
+└── tests/              # node --test：game.js、clock.js、protocol.js、session.js、storage.js、ai-encode.js、棋子和表情資料
+    └── fixtures/
+        └── encoding.jsonl  # chess-zero 匯出的編碼對照表（30 盤、4,980 個局面，2.0 MB）；Rust 的規則或編碼改了要重新產生
 ```
 
 連線分兩層，中間用 **link** 接：`{ send(msg), close(waitMs), onMessage(fn), onClose(fn) }`。
@@ -447,3 +450,7 @@
    - 大廳「還沒下完的棋」內容沒變就不重畫：別的分頁在下有計時的棋時，每 5 秒就會存一次檔
    - `PROTO` 升到 4
 6. **打磨**：音效、走子動畫、手機操作（最後一步高亮在里程碑 1 已經做了）
+7. **跟電腦下**（進行中）：模型由 chess-zero 訓練，這裡只負責在瀏覽器裡跑
+   - 已完成：`js/ai-encode.js`（盤面編碼、走法編號）和 `tests/ai-encode.test.js`：用 `Game` 重播 chess-zero 匯出的 30 盤，4,980 個局面的編碼、108,989 個走法編號逐一比對。`Game` 多了唯讀的 `repeats`（重複平面要用）
+   - 合法走法的集合不在這裡比：chess-zero 的 `tools/crosscheck.mjs` 已經拿 `game.js` 逐步比過
+   - 還沒做：`js/ai-worker.js`（onnxruntime-web 載入模型、搜尋）、`js/ai.js`（開 worker、接上本機對下）、大廳的入口、`ai/*.onnx`、`vendor/onnxruntime-web/`
