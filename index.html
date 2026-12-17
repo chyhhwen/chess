@@ -123,6 +123,10 @@
   <aside class="panel">
     <p class="status" id="status" aria-live="polite"></p>
     <p class="note" id="note" hidden></p>
+    <div class="ai-load" id="ai-load" hidden>
+      <div class="ai-load-row"><span id="ai-load-text"></span><span>第一次要下載約 16 MB，之後會快很多</span></div>
+      <progress id="ai-progress" max="1" aria-labelledby="ai-load-text"></progress>
+    </div>
     <div class="requests" id="requests" aria-live="polite" hidden></div>
     <div class="actions" id="claim-row" hidden>
       <button type="button" class="btn primary" id="claim"></button>

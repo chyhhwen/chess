@@ -88,6 +88,7 @@ let localClock = null;      // 本機對下的棋鐘，不計時是 null
 let aiColor = null;         // 跟電腦下：電腦執哪一方；兩個人本機對下是 null
 let ai = null;              // 跟電腦下：Ai（worker），離開時關掉
 let aiLoaded = false;       // 模型載入好了
+let aiLoad = null;          // 模型的下載進度（ai.js 的 onProgress：{ loaded, total, done }），還沒收到是 null
 let aiTurn = null;          // 電腦正在想的那一步：{ game, v }，想好時棋局變了（悔棋、新局）就不走
 let session = null;         // 線上對局（Session）
 let net = null;             // hostRoom／joinRoom 給的東西，離開時呼叫 close()
@@ -414,11 +415,18 @@ function startLocal(timeControl, computer = null) {
   render();
 }
 
-/** 開 worker、在背景載入模型；載入好或失敗都重畫（狀態列會變） */
+/** 開 worker、在背景下載、載入模型（過程中更新進度條）；載入好或失敗都重畫（狀態列會變） */
 function startAi(computer) {
   aiColor = computer;
   aiLoaded = false;
-  const a = ai = new Ai();
+  aiLoad = null;
+  const a = ai = new Ai({
+    onProgress: p => {
+      if (ai !== a) return;
+      aiLoad = p;
+      renderAiLoad();
+    },
+  });
   a.ready.then(() => { if (ai === a) aiLoaded = true; }, err => console.error('電腦載入失敗', err))
     .finally(() => { if (ai === a) render(); });
 }
@@ -841,6 +849,7 @@ function render() {
   renderPlayers(g);
   renderClocks();
   renderStatus(g);
+  renderAiLoad();
   renderRequests();
   renderControls(g);
   renderMoves(g);
@@ -966,8 +975,34 @@ function aiStatus(g) {
   }
   // 錯誤訊息是 onnxruntime 的英文，不顯示，印在主控台
   if (ai?.failed) return ['電腦載入失敗', '模型可能沒下載成功。請確認網路連線，重新整理再試一次。', 'bad'];
-  if (g.turn === aiColor) return [aiLoaded ? '電腦思考中…' : '電腦載入中…', aiLoaded ? '' : '第一次要下載約 13 MB 的模型。', ''];
+  if (g.turn === aiColor) return [aiLoaded ? '電腦思考中…' : '電腦載入中…', '', ''];   // 載入的進度在 renderAiLoad
   return [g.inCheck ? '你被將軍了，輪到你' : '輪到你', '', ''];
+}
+
+/**
+ * 跟電腦下：模型還在下載、準備時，狀態列下面的進度條（輪到你時也顯示，可以先走第一步）。載入好或失敗就收起來。
+ * 下載有百分比；不知道總大小時是來回跑的進度條；下載完、編譯 WASM 和載入模型時寫「準備中」
+ */
+function renderAiLoad() {
+  const show = mode === 'local' && !!aiColor && !aiLoaded && !ai?.failed;
+  $('#ai-load').hidden = !show;
+  if (!show) return;
+  const bar = $('#ai-progress');
+  const p = aiLoad;
+  let text;
+  if (p?.done) {
+    bar.removeAttribute('value');
+    text = '電腦準備中…';
+  } else if (p?.total) {
+    const f = Math.min(1, p.loaded / p.total);
+    bar.value = f;
+    text = `電腦下載中 ${Math.floor(f * 100)}%`;
+  } else {
+    bar.removeAttribute('value');
+    text = p?.loaded ? `電腦下載中 ${(p.loaded / 1e6).toFixed(1)} MB` : '電腦下載中…';
+  }
+  const label = $('#ai-load-text');
+  if (label.textContent !== text) label.textContent = text;
 }
 
 /** 線上對局：[狀態, 補充說明, 樣式] */

@@ -76,7 +76,10 @@
 電腦是另一個專案 chess-zero 用自我對弈訓練出來的神經網路（10 × 128 的殘差網路，`ai/net_0085.onnx`），
 在瀏覽器的 Web Worker 裡用 [onnxruntime-web](https://onnxruntime.ai/) 跑，不需要伺服器。
 
-- 第一次要下載約 13 MB 的模型和約 15 MB 的 onnxruntime（`.wasm`），之後瀏覽器會快取
+- 第一次要下載模型（12.9 MB）和 onnxruntime 的 `.wasm`（14.8 MB）。GitHub Pages 會用 gzip 壓縮，
+  實際傳約 16 MB（`.wasm` 壓到 3.9 MB，模型的權重幾乎壓不下去，11.9 MB），之後瀏覽器會快取
+- 下載時狀態列下面有進度條（「電腦下載中 45%」），下載完到能下棋之間顯示「電腦準備中」（編譯 WASM、載入模型）。
+  輪到你時也會顯示，可以先走第一步
 - 電腦不搜尋，直接照網路給的機率走最好的那步；另外有一步殺就一定殺。所以同一個局面每次都走一樣的
 - 悔棋收回到輪到你（連電腦剛走的那步一起收回）。電腦不接受提和、不會投降；
   可以要求和棋（三次重複、50 回合）而電腦覺得自己比較差時，電腦會要求和棋
@@ -98,8 +101,9 @@ npm run serve          # 等同 node tools/serve.mjs，可以在後面加連接�
 - 網址加上 `?debug`（例如 <http://localhost:8000/?debug>）會多一個 `window.p2pDebug`，可以在主控台模擬網路問題：`p2pDebug.drop()` 直接斷線、`p2pDebug.freeze()`／`freeze(false)` 網路突然沒反應／恢復、`p2pDebug.delay(1500)` 延遲送出（製造雙方同時操作）
 - `tools/serve.mjs` 只聽 `127.0.0.1`，同一個區域網路的手機連不到。要用手機測，可以先部署到 GitHub Pages
 - 棋子、聊天表情預覽頁：<http://localhost:8000/tools/pieces.html>
-- 電腦的速度：<http://localhost:8000/tools/ai-bench.html> 載入模型、量一次評估幾毫秒，再讓電腦從開局自己下 10 步。
-  網址加 `?model=../ai/xxx.onnx` 可以換模型。手機上要量，部署到 GitHub Pages 之後開同一頁
+- 電腦的速度：<http://localhost:8000/tools/ai-bench.html> 下載、載入模型（顯示進度），量一次評估幾毫秒，再讓電腦從開局自己下 10 步。
+  網址加 `?model=../ai/xxx.onnx` 可以換模型（換了的模型程式裡沒記大小，伺服器有壓縮時進度只顯示下載了幾 MB）。
+  手機上要量，部署到 GitHub Pages 之後開同一頁
 
 瀏覽器需要近兩年的版本（Chrome、Edge、Firefox、Safari）。目前只在 Edge 上實際測過。
 
@@ -119,7 +123,8 @@ npm test               # 等同 node --test
 - `pieces.test.js`：棋子和表情圖的檢查（輪廓連成一塊、沒有小破洞、調色盤沒缺色、表情收在同一個畫框裡）
 - `ai-encode.test.js`：電腦的盤面編碼、走法編號，跟 chess-zero 的 Rust 匯出的對照表逐局面比
 - `ai-engine.test.js`：onnxruntime-web 跑 `ai/net_0085.onnx`，跟 chess-zero 的 PyTorch 算的結果比（200 個局面）；
-  合法走法跟 Rust 一樣、一步殺檢查、挑步。沒有模型檔時跳過要模型的那兩個
+  合法走法跟 Rust 一樣、一步殺檢查、挑步；程式裡記的 WASM、模型檔案大小跟實際檔案一樣（算下載進度用）。
+  沒有模型檔時跳過要模型的那兩個
 
 ## 部署到 GitHub Pages
 
@@ -131,8 +136,10 @@ npm test               # 等同 node --test
 
 所有路徑都是相對路徑，放在子路徑底下也能正常運作。
 
-跟電腦下要 `ai/net_0085.onnx`（12.9 MB）和 `vendor/onnxruntime-web/`（`.wasm` 14.8 MB）也一起推上去。
-這兩個大檔要直接進 repo、用 Git LFS，還是把模型轉成 fp16 減半，還沒決定（架構文件里程碑 7）。
+跟電腦下要 `ai/net_0085.onnx`（12.9 MB）和 `vendor/onnxruntime-web/`（`.wasm` 14.8 MB），這兩個大檔直接放在 repo 裡。
+換模型時舊檔會一直留在 git 歷史裡；之後要常換模型或放好幾個模型，再考慮把模型轉成 fp16（約減半）或改用 Git LFS（見架構文件里程碑 7）。
+換模型或升級 onnxruntime-web 時，`js/ai.js` 的 `MODEL.bytes`、`js/ai-engine.js` 的 `WASM.bytes` 要改成新檔的大小
+（算下載進度用：GitHub Pages 會壓縮，瀏覽器看不到原本的大小），`npm test` 會檢查。
 
 改了訊息格式記得把 `js/protocol.js` 的 `PROTO` 加 1：GitHub Pages 有快取，剛部署完可能一邊新一邊舊，版本較舊的一方會看到「請重新整理」。
 
@@ -152,7 +159,7 @@ js/chat.js          聊天畫面：聊天紀錄、表情按鈕、名牌旁的對
 js/net.js           PeerJS 包裝：開房間、加入房間、重試、偵測斷線（唯一碰 PeerJS 的檔案）
 js/sprite.js        把長方形資料轉成 SVG
 js/ai.js            跟電腦下（主執行緒）：開 worker、交出局面、收回電腦的一步
-js/ai-worker.js     跟電腦下（Web Worker）：收訊息、一個一個交給 ai-engine.js
+js/ai-worker.js     跟電腦下（Web Worker）：下載模型和 WASM（回報進度）、收訊息、一個一個交給 ai-engine.js
 js/ai-engine.js     電腦的大腦：onnxruntime-web 跑網路、只取合法走法、一步殺檢查、挑步（不碰畫面，可以單獨測）
 js/ai-encode.js     電腦的盤面編碼和走法編號，跟 chess-zero 的 Rust 一致
 ai/net_0085.onnx    電腦用的模型（chess-zero 訓練）

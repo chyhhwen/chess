@@ -16,6 +16,16 @@ import { PLANES, POLICY_SIZE, encode, moveIndex } from './ai-encode.js';
 ort.env.wasm.numThreads = globalThis.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
 ort.env.wasm.proxy = false;   // 已經在 worker 裡了，不用再開一個
 
+/**
+ * onnxruntime 的 WebAssembly 本體。worker 自己下載它（才能顯示進度），再用 load() 的 wasmBinary 交給 onnxruntime。
+ * bytes 是檔案大小：伺服器會壓縮（GitHub Pages 用 gzip，14.8 MB 傳 3.9 MB），瀏覽器看到的 Content-Length 是壓縮後的，
+ * 算進度要用這個。換 onnxruntime-web 版本要跟著改（tests/ai-engine.test.js 會比對）
+ */
+export const WASM = {
+  url: new URL('../vendor/onnxruntime-web/ort-wasm-simd-threaded.wasm', import.meta.url).href,
+  bytes: 14_848_852,
+};
+
 export class Engine {
   #session;
 
@@ -23,8 +33,12 @@ export class Engine {
     this.#session = session;
   }
 
-  /** model：.onnx 的網址，或檔案內容（Uint8Array） */
-  static async load(model) {
+  /**
+   * model：.onnx 的網址，或檔案內容（Uint8Array）。
+   * wasmBinary：已經下載好的 WASM（見上面的 WASM）；不給的話 onnxruntime 自己去抓。要在第一次 load 之前給
+   */
+  static async load(model, { wasmBinary } = {}) {
+    if (wasmBinary) ort.env.wasm.wasmBinary = wasmBinary;
     const session = await ort.InferenceSession.create(model, {
       executionProviders: ['wasm'],
       graphOptimizationLevel: 'all',

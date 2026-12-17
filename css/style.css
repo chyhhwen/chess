@@ -393,6 +393,10 @@ body {
 .status.over { color: var(--accent); }
 .status.bad { color: var(--danger); }
 .note { margin: -6px 0 0; color: var(--muted); }
+/* 跟電腦下：模型的下載進度。用瀏覽器原生的進度條（不知道總大小時會自己來回跑），顏色跟著主題 */
+.ai-load { display: grid; gap: 4px; color: var(--muted); font-size: 13px; }
+.ai-load-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; }
+.ai-load progress { width: 100%; accent-color: var(--accent); }
 .panel-title { margin: 0; color: var(--muted); font-size: 13px; font-weight: 600; }
 .moves-title { display: flex; justify-content: space-between; }
 

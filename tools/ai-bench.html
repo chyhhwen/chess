@@ -13,16 +13,26 @@
 <h1>AI 速度</h1>
 <p>開發用：在這台裝置的瀏覽器裡載入模型、量一次評估幾毫秒，再讓電腦從開局自己下 10 步。
 網址可以加 <code>?model=ai/xxx.onnx</code> 換模型。</p>
+<p id="progress"></p>
 <pre id="out">載入中…</pre>
 <script type="module">
+import { MODEL } from '../js/ai.js';
 const out = document.getElementById('out');
 const log = s => { out.textContent += '\n' + s; };
 out.textContent = '';
-const model = new URL(new URLSearchParams(location.search).get('model') || '../ai/net_0085.onnx', location.href).href;
+// 沒給 ?model 就用網站現在的模型（知道檔案大小，進度才有百分比）
+const custom = new URLSearchParams(location.search).get('model');
+const model = custom ? new URL(custom, location.href).href : MODEL;
 const worker = new Worker(new URL('../js/ai-worker.js', import.meta.url), { type: 'module' });
 let next = 0;
 const pending = new Map();
+const MB = n => (n / 1e6).toFixed(1);
 worker.onmessage = ({ data }) => {
+  if (data.type === 'progress') {
+    document.getElementById('progress').textContent = data.done ? `下載完 ${MB(data.loaded)} MB，準備中…`
+      : `下載中 ${MB(data.loaded)}${data.total ? ` / ${MB(data.total)}` : ''} MB`;
+    return;
+  }
   const p = pending.get(data.id);
   pending.delete(data.id);
   data.type === 'error' ? p.reject(new Error(data.message)) : p.resolve(data);
@@ -35,10 +45,10 @@ const ask = msg => new Promise((resolve, reject) => {
 });
 
 try {
-  log(`模型 ${model}`);
+  log(`模型 ${model.url ?? model}`);
   log(`crossOriginIsolated ${globalThis.crossOriginIsolated}、核心數 ${navigator.hardwareConcurrency}`);
   const r = await ask({ type: 'init', model });
-  log(`載入 ${r.ms.toFixed(0)} ms`);
+  log(`下載加載入 ${r.ms.toFixed(0)} ms`);
   const b = await ask({ type: 'bench', n: 30 });
   log(`一次評估 ${b.ms.toFixed(1)} ms`);
   const { Chess } = await import('../vendor/chess.js');

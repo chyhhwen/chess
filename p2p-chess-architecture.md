@@ -319,7 +319,7 @@
 │   ├── sprite.js       # 長方形資料轉 SVG：4 鄰描邊、依光源自動上亮暗色；棋子置中，表情照固定畫框
 │   ├── clock.js        # 棋鐘：時制選項、雙方剩下的時間、顯示格式（純計算，不碰 DOM）
 │   ├── ai.js           # 跟電腦下（主執行緒）：開 worker、載入模型、交出 FEN 和 repeats、收回走法（不碰 DOM、不碰棋局）
-│   ├── ai-worker.js    # Web Worker：訊息 init／move／bench，一個一個交給 ai-engine.js
+│   ├── ai-worker.js    # Web Worker：下載模型和 WASM（回報進度）；訊息 init／move／bench，一個一個交給 ai-engine.js
 │   ├── ai-engine.js    # onnxruntime-web 跑網路、合法走法 softmax、一步殺檢查、挑步（worker 和 node --test 共用）
 │   ├── ai-encode.js    # AI 的盤面編碼（20 張 8×8 平面）和走法編號（4672 種），跟 chess-zero 的 Rust 一致（純函式）
 │   ├── chat.js         # 聊天畫面：聊天紀錄、表情按鈕、名牌旁的對話泡泡（訊息收送在 session.js）
@@ -340,7 +340,7 @@
 ├── tools/
 │   ├── serve.mjs       # 本機開發用的靜態伺服器（只聽 127.0.0.1）
 │   ├── pieces.html     # 棋子、表情預覽頁
-│   └── ai-bench.html   # 電腦的速度：載入時間、一次評估幾毫秒、自己下 10 步
+│   └── ai-bench.html   # 電腦的速度：下載進度、載入時間、一次評估幾毫秒、自己下 10 步
 └── tests/              # node --test：game.js、clock.js、protocol.js、session.js、storage.js、ai-encode.js、ai-engine.js、棋子和表情資料
     └── fixtures/
         ├── encoding.jsonl  # chess-zero 匯出的編碼對照表（30 盤、4,980 個局面，2.0 MB）；Rust 的規則或編碼改了要重新產生
@@ -465,22 +465,35 @@
    - 已完成（2026-12-17）：跟電腦下可以玩，模型是 chess-zero 的 `net_0085`（10 × 128，4070 訓練 47 小時）
      - `js/ai-engine.js`：onnxruntime-web（WASM、單執行緒）跑網路，只取合法走法再 softmax。不搜尋；有一步殺就殺
        （網路本身認得一步殺的約六成）。`temperature` 0 走機率最高的，大於 0 照機率抽，留給之後做弱一點的對手
-     - `js/ai-worker.js`：訊息 `init`、`move`、`bench`，每個帶 `id`；onnxruntime 的 session 不能同時跑，請求排隊一個一個做
-     - `js/ai.js`：`new Ai()` 開 worker、在背景載入模型；`move(fen, repeats)` 回傳電腦的一步。載入失敗之後每個請求都回同一個錯誤
+     - `js/ai-worker.js`：訊息 `init`、`move`、`bench`，每個帶 `id`；onnxruntime 的 session 不能同時跑，請求排隊一個一個做。
+       `init` 時 worker 自己同時下載 WASM 和模型，下載中回 `progress`（`loaded`、`total`、`done`，最多每 0.1 秒一次），
+       下載完用 `env.wasm.wasmBinary` 把 WASM 交給 onnxruntime，它就不會再抓一次
+     - `js/ai.js`：`new Ai({ onProgress })` 開 worker、在背景下載和載入模型，下載進度交給 `onProgress`；
+       `move(fen, repeats)` 回傳電腦的一步。載入失敗之後每個請求都回同一個錯誤
      - 接上本機對下：跟電腦下是本機對下的一種，`main.js` 多一個 `aiColor`（電腦執哪一方）。
        輪到電腦就請 worker 想一步；想好的時候棋局變了（悔棋、新局）就丟掉。不計時
      - 悔棋收回到輪到你（`undoTarget` 照 lichess 的規則，由你要求）。沒有提和按鈕（電腦不接受）；
        電腦在可以要求和棋、而且自己的價值小於 0 時要求和棋；電腦不投降
-     - 大廳多一張「跟電腦下」卡片：執白、執黑、隨機。狀態列：電腦載入中（第一次下載約 13 MB）、電腦思考中、載入失敗
+     - 大廳多一張「跟電腦下」卡片：執白、執黑、隨機。狀態列：電腦載入中、電腦思考中、載入失敗
+     - 下載進度條：模型還沒載入好時，狀態列下面有進度條（「電腦下載中 45%」，下載完、編譯 WASM 和載入模型時是「電腦準備中」），
+       輪到你時也顯示。用瀏覽器原生的 `<progress>`，顏色跟著主題。
+       GitHub Pages 用 gzip 傳（`.wasm` 14.8 MB → 3.9 MB、模型 12.9 MB → 11.9 MB，實際約 16 MB），瀏覽器看到的
+       `Content-Length` 是壓縮後的大小、讀到的卻是解壓縮後的，所以檔案原本的大小記在程式裡（`ai.js` 的 `MODEL.bytes`、
+       `ai-engine.js` 的 `WASM.bytes`），`tests/ai-engine.test.js` 檢查跟實際檔案一樣。
+       沒記大小、伺服器又有壓縮時（例如 `ai-bench.html` 換別的模型），進度條沒有百分比，只顯示下載了幾 MB
+     - 大檔直接放進 repo：`ai/net_0085.onnx` 12.9 MB、`ort-wasm-simd-threaded.wasm` 14.8 MB（GitHub 單檔 50 MB 以上才警告）。
+       換模型時舊檔會一直留在 git 歷史裡；之後要常換模型或放三個模型，再考慮模型轉 fp16（約減半，要測 onnxruntime-web 跑不跑得動）
+       或 Git LFS（據了解 GitHub Pages 從分支部署時不會把 LFS 的指標換成真正的檔案，要改用 Actions 部署，用之前先確認）
      - `tests/ai-engine.test.js`：chess-zero 的 `tools/onnx_fixture.py` 用 PyTorch 算 200 個局面，這裡用 `ai-encode.js` 編碼、
        onnxruntime-web 跑同一個網路比：logit 最大差 1.9e-5、價值 4.6e-6、機率 2.5e-6，第一名走法 200 個全一致；
        合法走法的集合（chess.js）跟 Rust 一樣。Node 上一個局面約 19 ms
      - `tools/serve.mjs` 多了 `.wasm`、`.onnx` 的 MIME 類型（`.wasm` 要 `application/wasm` 才能串流編譯）
    - 實測（headless Edge，這台桌機）：模型載入 421 ms、一次評估 24.6 ms、每步 28–51 ms；`crossOriginIsolated` 是 false，單執行緒。
-     跟電腦下的流程（你執白、你執黑、悔棋）在 headless Edge 上點過，主控台沒有錯誤
+     跟電腦下的流程（你執白、你執黑、悔棋）在 headless Edge 上點過，主控台沒有錯誤。
+     進度條：手機寬度、限速 3 MB/s（本機伺服器不壓縮，下載 27.7 MB），0% 到 97% 花 9.6 秒、準備 0.3 秒，
+     WASM 和模型各只下載一次
    - 還沒做：
      - 手機上量速度（目標一步 2 秒內）：部署之後開 `tools/ai-bench.html`
      - 三種強度：挑三份權重，或同一份用不同的 `temperature`、搜尋次數
      - 搜尋：要不要做、搜幾次，等手機的速度量出來再決定
      - 開局都一樣：網路在開局給 e2e4 100%，電腦執白每盤都下 1.e4
-     - 大檔怎麼放：`ai/net_0085.onnx` 12.9 MB、`ort-wasm-simd-threaded.wasm` 14.8 MB。直接進 repo、Git LFS，或模型轉 fp16 減半

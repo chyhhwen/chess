@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
-import { Engine, findMate, legalMoves } from '../js/ai-engine.js';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { Engine, WASM, findMate, legalMoves } from '../js/ai-engine.js';
+import { MODEL as SITE_MODEL } from '../js/ai.js';
 
 // 對照資料由訓練專案（chess-zero）產生：PyTorch（CPU、float32）算的合法走法 logit 和價值
 //   python tools/onnx_fixture.py runs/main/net_0085.pt --out ../chess/tests/fixtures/onnx-net_0085.json
@@ -15,6 +16,13 @@ const hasModel = existsSync(MODEL);
 const TOL_LOGIT = 1e-3;
 const TOL_VALUE = 1e-4;
 const TOL_PROB = 1e-4;
+
+test('程式裡記的 WASM、模型檔案大小是對的（算下載進度用，伺服器壓縮後瀏覽器看不到原本的大小）', () => {
+  assert.equal(statSync(new URL(WASM.url)).size, WASM.bytes, 'ai-engine.js 的 WASM.bytes');
+  if (existsSync(new URL(SITE_MODEL.url))) {
+    assert.equal(statSync(new URL(SITE_MODEL.url)).size, SITE_MODEL.bytes, 'ai.js 的 MODEL.bytes');
+  }
+});
 
 test('一步殺檢查', () => {
   // 白后 h5 → f7 殺（學者將）
