@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI 速度</title>
+<style>
+  body { font: 16px/1.6 system-ui, sans-serif; margin: 16px; max-width: 40rem; }
+  pre { white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>AI 速度</h1>
+<p>開發用：在這台裝置的瀏覽器裡載入模型、量一次評估幾毫秒，再讓電腦從開局自己下 10 步。
+網址可以加 <code>?model=ai/xxx.onnx</code> 換模型。</p>
+<pre id="out">載入中…</pre>
+<script type="module">
+const out = document.getElementById('out');
+const log = s => { out.textContent += '\n' + s; };
+out.textContent = '';
+const model = new URL(new URLSearchParams(location.search).get('model') || '../ai/net_0085.onnx', location.href).href;
+const worker = new Worker(new URL('../js/ai-worker.js', import.meta.url), { type: 'module' });
+let next = 0;
+const pending = new Map();
+worker.onmessage = ({ data }) => {
+  const p = pending.get(data.id);
+  pending.delete(data.id);
+  data.type === 'error' ? p.reject(new Error(data.message)) : p.resolve(data);
+};
+worker.onerror = e => log('worker 錯誤：' + e.message);
+const ask = msg => new Promise((resolve, reject) => {
+  const id = ++next;
+  pending.set(id, { resolve, reject });
+  worker.postMessage({ ...msg, id });
+});
+
+try {
+  log(`模型 ${model}`);
+  log(`crossOriginIsolated ${globalThis.crossOriginIsolated}、核心數 ${navigator.hardwareConcurrency}`);
+  const r = await ask({ type: 'init', model });
+  log(`載入 ${r.ms.toFixed(0)} ms`);
+  const b = await ask({ type: 'bench', n: 30 });
+  log(`一次評估 ${b.ms.toFixed(1)} ms`);
+  const { Chess } = await import('../vendor/chess.js');
+  const chess = new Chess();
+  const moves = [];
+  for (let i = 0; i < 10 && !chess.isGameOver(); i++) {
+    const m = await ask({ type: 'move', fen: chess.fen(), repeats: 1 });
+    chess.move({ from: m.uci.slice(0, 2), to: m.uci.slice(2, 4), promotion: m.uci[4] });
+    moves.push(`${m.uci}（${(m.prob * 100).toFixed(0)}%，${m.ms.toFixed(0)} ms）`);
+  }
+  log('自己下 10 步：' + moves.join(' '));
+  log('完成');
+} catch (e) {
+  log('失敗：' + e.message);
+}
+document.title = 'done';
+</script>
+</body>
+</html>

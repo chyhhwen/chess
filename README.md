@@ -2,7 +2,8 @@
 
 部署在 GitHub Pages 上的雙人西洋棋，棋子是像素貓。兩個瀏覽器用 WebRTC 直接連線對下，不需要遊戲伺服器。
 
-> **目前進度：里程碑 5（棋鐘）**。已經可以用房間碼或邀請連結連線對下，可以選時制；提和、悔棋、投降、再來一局、聊天送表情、匯出 PGN 都能用；重新整理、關掉分頁、網路斷掉都能接回同一盤。音效、走子動畫還沒做。
+> **目前進度：里程碑 5（棋鐘）完成，里程碑 7（跟電腦下）進行中**。已經可以用房間碼或邀請連結連線對下，可以選時制；提和、悔棋、投降、再來一局、聊天送表情、匯出 PGN 都能用；重新整理、關掉分頁、網路斷掉都能接回同一盤。
+> 跟電腦下已經可以玩（一種強度、還沒在手機上測過）。音效、走子動畫還沒做。
 > 完整規劃見[架構文件](p2p-chess-architecture.md)。
 
 ## 功能
@@ -36,6 +37,7 @@
 - 聊天與表情（連線對下）：文字最多 200 字，另外有 6 個像素貓表情（開心、驚訝、思考、哭哭、生氣、愛心），用送出那一方的棋子顏色。新訊息會在棋手名牌旁邊冒泡泡幾秒
 - 匯出 PGN：棋局結束後可以複製、下載 .pgn 檔，或直接開到 lichess 的分析頁（對局中不提供，免得一鍵就能開引擎）。PGN 裡只有棋步、日期和網站網址，有計時的話還有時制和每步走完剩多少時間，沒有個人資料
 - 本機對下：同一台裝置兩個人輪流下，也可以選時制、悔棋（收回上一步）、和棋、投降
+- 跟電腦下：可以選執白、執黑或隨機，不計時（見下面「跟電腦下」）
 - 規則完整：入堡、吃過路兵、升變（四種棋子任選）
 - 和棋照 FIDE 規則判定
   - 自動和棋：逼和、子力不足、同一局面出現五次、連續 75 回合沒有吃子或動兵
@@ -49,6 +51,7 @@
 規劃中（見架構文件第 13 節）：
 
 - 音效、走子動畫、手機操作的調整
+- 跟電腦下：三種強度、搜尋、在手機上量速度
 
 ## 連線對下
 
@@ -68,6 +71,17 @@
 - 自己的時間以自己的瀏覽器算的為準，網路延遲不會扣到任何人的時間。畫面上對手的時間是估計的，收到對方的棋步時可能往回跳一點；倒數到 0 也要等對方回報才算超時
 - 手機鎖螢幕、電腦睡眠時網頁會停住，醒來時這段時間最多扣 10 秒
 
+## 跟電腦下
+
+電腦是另一個專案 chess-zero 用自我對弈訓練出來的神經網路（10 × 128 的殘差網路，`ai/net_0085.onnx`），
+在瀏覽器的 Web Worker 裡用 [onnxruntime-web](https://onnxruntime.ai/) 跑，不需要伺服器。
+
+- 第一次要下載約 13 MB 的模型和約 15 MB 的 onnxruntime（`.wasm`），之後瀏覽器會快取
+- 電腦不搜尋，直接照網路給的機率走最好的那步；另外有一步殺就一定殺。所以同一個局面每次都走一樣的
+- 悔棋收回到輪到你（連電腦剛走的那步一起收回）。電腦不接受提和、不會投降；
+  可以要求和棋（三次重複、50 回合）而電腦覺得自己比較差時，電腦會要求和棋
+- 桌機（Edge）上電腦每步約 30 毫秒；手機還沒量。GitHub Pages 加不了跨來源隔離的標頭，只能單執行緒
+
 ## 在本機執行
 
 需要 [Node.js](https://nodejs.org/) 20 以上，只用來開靜態伺服器和跑測試。專案沒有任何相依套件，不用 `npm install`。
@@ -84,6 +98,8 @@ npm run serve          # 等同 node tools/serve.mjs，可以在後面加連接�
 - 網址加上 `?debug`（例如 <http://localhost:8000/?debug>）會多一個 `window.p2pDebug`，可以在主控台模擬網路問題：`p2pDebug.drop()` 直接斷線、`p2pDebug.freeze()`／`freeze(false)` 網路突然沒反應／恢復、`p2pDebug.delay(1500)` 延遲送出（製造雙方同時操作）
 - `tools/serve.mjs` 只聽 `127.0.0.1`，同一個區域網路的手機連不到。要用手機測，可以先部署到 GitHub Pages
 - 棋子、聊天表情預覽頁：<http://localhost:8000/tools/pieces.html>
+- 電腦的速度：<http://localhost:8000/tools/ai-bench.html> 載入模型、量一次評估幾毫秒，再讓電腦從開局自己下 10 步。
+  網址加 `?model=../ai/xxx.onnx` 可以換模型。手機上要量，部署到 GitHub Pages 之後開同一頁
 
 瀏覽器需要近兩年的版本（Chrome、Edge、Firefox、Safari）。目前只在 Edge 上實際測過。
 
@@ -101,6 +117,9 @@ npm test               # 等同 node --test
 - `session.test.js`：連線協定，用假的連線模擬兩端（開局、互傳棋步、提和、悔棋、雙方同時提出、再來一局、聊天、第三人、版本不符、離開與斷線、重連與同步、從存檔恢復、宣告勝利、棋鐘）
 - `storage.test.js`：存檔（用假的 localStorage／sessionStorage：存取、格式不對、過期刪除、存不了也不出錯）
 - `pieces.test.js`：棋子和表情圖的檢查（輪廓連成一塊、沒有小破洞、調色盤沒缺色、表情收在同一個畫框裡）
+- `ai-encode.test.js`：電腦的盤面編碼、走法編號，跟 chess-zero 的 Rust 匯出的對照表逐局面比
+- `ai-engine.test.js`：onnxruntime-web 跑 `ai/net_0085.onnx`，跟 chess-zero 的 PyTorch 算的結果比（200 個局面）；
+  合法走法跟 Rust 一樣、一步殺檢查、挑步。沒有模型檔時跳過要模型的那兩個
 
 ## 部署到 GitHub Pages
 
@@ -111,6 +130,9 @@ npm test               # 等同 node --test
 3. 等一兩分鐘，網址會是 `https://<帳號>.github.io/<repo 名稱>/`
 
 所有路徑都是相對路徑，放在子路徑底下也能正常運作。
+
+跟電腦下要 `ai/net_0085.onnx`（12.9 MB）和 `vendor/onnxruntime-web/`（`.wasm` 14.8 MB）也一起推上去。
+這兩個大檔要直接進 repo、用 Git LFS，還是把模型轉成 fp16 減半，還沒決定（架構文件里程碑 7）。
 
 改了訊息格式記得把 `js/protocol.js` 的 `PROTO` 加 1：GitHub Pages 有快取，剛部署完可能一邊新一邊舊，版本較舊的一方會看到「請重新整理」。
 
@@ -129,11 +151,17 @@ js/storage.js       存檔：localStorage／sessionStorage
 js/chat.js          聊天畫面：聊天紀錄、表情按鈕、名牌旁的對話泡泡
 js/net.js           PeerJS 包裝：開房間、加入房間、重試、偵測斷線（唯一碰 PeerJS 的檔案）
 js/sprite.js        把長方形資料轉成 SVG
+js/ai.js            跟電腦下（主執行緒）：開 worker、交出局面、收回電腦的一步
+js/ai-worker.js     跟電腦下（Web Worker）：收訊息、一個一個交給 ai-engine.js
+js/ai-engine.js     電腦的大腦：onnxruntime-web 跑網路、只取合法走法、一步殺檢查、挑步（不碰畫面，可以單獨測）
+js/ai-encode.js     電腦的盤面編碼和走法編號，跟 chess-zero 的 Rust 一致
+ai/net_0085.onnx    電腦用的模型（chess-zero 訓練）
 pieces/cats.js      貓貓棋子的圖和調色盤
 pieces/emotes.js    聊天表情（像素貓臉）的圖
 vendor/chess.js     chess.js 1.4.0，負責產生和驗證走法
 vendor/peerjs.min.js  PeerJS 1.5.5，負責配對和 WebRTC 連線
-tools/              本機伺服器、棋子和表情的預覽頁
+vendor/onnxruntime-web/  onnxruntime-web 1.31.1（只有 WASM 版的三個檔），跑電腦的模型
+tools/              本機伺服器、棋子和表情的預覽頁、電腦的速度頁
 tests/              node --test 的測試
 ```
 

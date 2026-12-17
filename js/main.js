@@ -1,5 +1,5 @@
 // 進入點：大廳、等待對手、連線中、錯誤提示、對局（畫面流程見架構文件第 11 節）。
-// 本機對下直接用 Game ＋ Clock；線上對局用 Session（協定）＋ net.js（PeerJS）＋ storage.js（存檔）；聊天的畫面在 chat.js。
+// 本機對下直接用 Game ＋ Clock；跟電腦下是本機對下的一種（aiColor 那方由 ai.js 的 worker 走）；線上對局用 Session（協定）＋ net.js（PeerJS）＋ storage.js（存檔）；聊天的畫面在 chat.js。
 //
 // 斷線重連（第 8 節）：線上對局開局後每次棋局有變就存檔，這個分頁是哪一盤記在 sessionStorage。
 // 重新整理後自動接回（存檔超過 24 小時改在大廳問）；連線斷了由加入者一直重連，房主等著。
@@ -17,6 +17,7 @@ import { newRoomCode, parseRoomCode, hostPeerId } from './protocol.js';
 import { Session, GRACE_MS, ABANDON_MS } from './session.js';
 import { hostRoom, joinRoom, keepTrying } from './net.js';
 import { saveGame, loadGame, removeGame, listGames, getTab, setTab, clearTab, AUTO_RESUME_MS } from './storage.js';
+import { Ai } from './ai.js';
 
 /** 加入者重連時，每次嘗試最多等多久（第 8 節） */
 const REJOIN_TIMEOUT = 10000;
@@ -84,6 +85,10 @@ let screen = null;          // 目前的畫面
 let mode = null;            // 'local' | 'online' | null（大廳）
 let localGame = null;       // 本機對下的棋局
 let localClock = null;      // 本機對下的棋鐘，不計時是 null
+let aiColor = null;         // 跟電腦下：電腦執哪一方；兩個人本機對下是 null
+let ai = null;              // 跟電腦下：Ai（worker），離開時關掉
+let aiLoaded = false;       // 模型載入好了
+let aiTurn = null;          // 電腦正在想的那一步：{ game, v }，想好時棋局變了（悔棋、新局）就不走
 let session = null;         // 線上對局（Session）
 let net = null;             // hostRoom／joinRoom 給的東西，離開時呼叫 close()
 let roomCode = null;
@@ -140,6 +145,11 @@ const pickedTime = id => TIME_CONTROLS[$(`input[name="${id}"]:checked`).value];
 
 $('#create').addEventListener('click', () => createRoom($('input[name="color"]:checked').value, pickedTime('create-time')));
 $('#local').addEventListener('click', () => startLocal(pickedTime('local-time')));
+$('#vs-ai').addEventListener('click', () => {
+  const pick = $('input[name="ai-color"]:checked').value;   // 你執的顏色
+  const me = pick === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : pick;
+  startLocal(null, opposite(me));
+});
 $('#join-form').addEventListener('submit', e => {
   e.preventDefault();
   const input = $('#join-code');
@@ -215,12 +225,14 @@ $('#draw').addEventListener('click', () => {
 });
 $('#undo').addEventListener('click', () => {
   if (mode === 'online') session?.requestUndo();
-  else playLocal(g => g.acceptUndo(opposite(g.turn)));   // 本機：收回上一步
+  else playLocal(g => g.acceptUndo(undoRequester(g)));   // 本機：收回上一步；跟電腦下：收回到輪到你
   render();
 });
 $('#resign').addEventListener('click', () => {
   if (mode === 'online') {
     if (confirm('確定要投降嗎？')) session?.resign();
+  } else if (aiColor) {
+    if (confirm('確定要投降嗎？')) playLocal(g => g.resign(opposite(aiColor)));
   } else if (confirm(`${SIDE_NAMES[localGame.turn]}要投降嗎？`)) {
     playLocal(g => g.resign(g.turn));
   }
@@ -346,6 +358,7 @@ function show(name, focus) {
 
 /** 開始新的流程：中止上一個還在連線的流程 */
 function newFlow() {
+  stopAi();
   flow.abort();
   flow = new AbortController();
   return flow.signal;
@@ -388,15 +401,57 @@ function toLobby() {
   renderLobby();
 }
 
-function startLocal(timeControl) {
+/** 本機對下。computer：跟電腦下時電腦執哪一方（'w'／'b'），兩個人對下不給 */
+function startLocal(timeControl, computer = null) {
   newFlow();
   closeOnline();
   mode = 'local';
+  if (computer) startAi(computer);
   newLocalGame(timeControl);
   roomCode = null;
-  orientation = 'w';
+  orientation = computer ? opposite(computer) : 'w';
   show('game');
   render();
+}
+
+/** 開 worker、在背景載入模型；載入好或失敗都重畫（狀態列會變） */
+function startAi(computer) {
+  aiColor = computer;
+  aiLoaded = false;
+  const a = ai = new Ai();
+  a.ready.then(() => { if (ai === a) aiLoaded = true; }, err => console.error('電腦載入失敗', err))
+    .finally(() => { if (ai === a) render(); });
+}
+
+function stopAi() {
+  ai?.close();
+  ai = null;
+  aiColor = null;
+  aiTurn = null;
+}
+
+/** 輪到電腦就請它想一步。同一步只請一次；想好的時候棋局變了就不走 */
+function aiMove() {
+  const g = localGame;
+  if (!ai || !g || g.over || g.turn !== aiColor) return;
+  if (aiTurn?.game === g && aiTurn.v === g.v) return;
+  const turn = aiTurn = { game: g, v: g.v };
+  const a = ai;
+  a.move(g.fen, g.repeats).then(r => {
+    if (ai !== a || aiTurn !== turn || localGame !== g || g.v !== turn.v) return;
+    aiTurn = null;
+    // 可以要求和棋（三次重複、50 回合）而電腦覺得自己比較差：要求和棋
+    if (g.claimable() && r.value < 0) playLocal(x => x.claimDraw());
+    else playLocal(x => x.move(r.uci, localClock ? localClock.left[x.turn] : null));
+    render();
+  }, () => {
+    if (ai === a) render();   // 狀態列顯示載入失敗
+  });
+}
+
+/** 本機悔棋是誰要求的：兩個人對下是剛走的那方；跟電腦下一律是你（輪到你時連電腦那步一起退） */
+function undoRequester(g) {
+  return aiColor ? opposite(aiColor) : opposite(g.turn);
 }
 
 function newLocalGame(timeControl) {
@@ -770,7 +825,7 @@ function render() {
   const g = currentGame();
   if (!g) return;
   const online = mode === 'online';
-  const movable = online ? (session.canMove ? session.myColor : null) : (g.over ? null : g.turn);
+  const movable = online ? (session.canMove ? session.myColor : null) : (g.over || g.turn === aiColor ? null : g.turn);
   const key = [shownGameId, g.v, g.fen, orientation, movable].join('|');
   if (key !== boardKey) {
     boardKey = key;
@@ -800,6 +855,7 @@ function render() {
   const wait = online ? session.abandonIn : null;
   if (wait > 0) abandonTimer = setTimeout(render, wait + 50);
   updateWakeLock();
+  if (!online && aiColor) aiMove();
 }
 
 /** 那個顏色的棋手名牌裡的對話泡泡 */
@@ -808,7 +864,7 @@ function bubbleFor(color) {
 }
 
 function renderHeader() {
-  $('#mode').textContent = mode === 'local' ? '本機對下' : mode === 'online' && roomCode ? `線上對局・房間 ${roomCode}` : '';
+  $('#mode').textContent = mode === 'local' ? (aiColor ? '跟電腦下' : '本機對下') : mode === 'online' && roomCode ? `線上對局・房間 ${roomCode}` : '';
   const conn = $('#conn');
   const s = screen === 'game' && mode === 'online' ? session : null;
   conn.hidden = !s;
@@ -825,7 +881,8 @@ function seats() {
 
 function renderPlayers(g) {
   for (const [el, color] of seats()) {
-    const who = mode === 'online' ? `${color === session.myColor ? '你' : '對手'}・` : '';
+    const who = mode === 'online' ? `${color === session.myColor ? '你' : '對手'}・`
+      : aiColor ? `${color === aiColor ? '電腦' : '你'}・` : '';
     el.querySelector('use').setAttribute('href', `#cat-${color}k`);
     el.querySelector('.name').textContent = `${who}${SIDE_NAMES[color]}`;
     el.classList.toggle('turn', !g.over && g.turn === color);
@@ -887,16 +944,30 @@ function renderStatus(g) {
   if (noteEl.textContent !== note) noteEl.textContent = note;
 
   const reason = g.claimable();
-  const canClaim = !!reason && (online ? session.canMove : !g.over);
+  const canClaim = !!reason && (online ? session.canMove : !g.over && g.turn !== aiColor);
   $('#claim-row').hidden = !canClaim;
-  if (canClaim) $('#claim').textContent = `${online ? '' : SIDE_NAMES[g.turn]}要求和棋（${CLAIM_TEXT[reason]}）`;
+  if (canClaim) $('#claim').textContent = `${online || aiColor ? '' : SIDE_NAMES[g.turn]}要求和棋（${CLAIM_TEXT[reason]}）`;
 }
 
 /** 本機對下：[狀態, 補充說明, 樣式] */
 function localStatus(g) {
+  if (aiColor) return aiStatus(g);
   const r = g.result;
   if (r) return [RESULT_TEXT[r.reason](r), '', 'over'];
   return [g.inCheck ? `${SIDE_NAMES[g.turn]}被將軍了` : `輪到${SIDE_NAMES[g.turn]}`, clockNote(g), ''];
+}
+
+/** 跟電腦下：[狀態, 補充說明, 樣式]。分出勝負時用「你」「電腦」稱呼 */
+function aiStatus(g) {
+  const r = g.result;
+  if (r) {
+    const [win, lose] = (ONLINE_RESULT[r.reason] ?? ['你贏了', '電腦贏了']).map(t => t.replace('對手', '電腦'));
+    return [!r.winner ? RESULT_TEXT[r.reason](r) : r.winner === aiColor ? lose : win, '', 'over'];
+  }
+  // 錯誤訊息是 onnxruntime 的英文，不顯示，印在主控台
+  if (ai?.failed) return ['電腦載入失敗', '模型可能沒下載成功。請確認網路連線，重新整理再試一次。', 'bad'];
+  if (g.turn === aiColor) return [aiLoaded ? '電腦思考中…' : '電腦載入中…', aiLoaded ? '' : '第一次要下載約 13 MB 的模型。', ''];
+  return [g.inCheck ? '你被將軍了，輪到你' : '輪到你', '', ''];
 }
 
 /** 線上對局：[狀態, 補充說明, 樣式] */
@@ -934,9 +1005,10 @@ function renderControls(g) {
   $('#pgn').hidden = playing || (!g.over && s?.status === 'disconnected');
   if (playing) {
     $('#draw').textContent = online ? '提和' : '和棋';
+    $('#draw').hidden = !!aiColor && !online;   // 電腦不接受提和（要求和棋的條件到了還是可以要求）
     $('#draw').disabled = online && !s.canOfferDraw;
-    $('#undo').disabled = online ? !s.canRequestUndo : g.undoTarget(opposite(g.turn)) === null;
-    $('#resign').textContent = online ? '投降' : `${SIDE_NAMES[g.turn]}投降`;
+    $('#undo').disabled = online ? !s.canRequestUndo : g.undoTarget(undoRequester(g)) === null;
+    $('#resign').textContent = online || aiColor ? '投降' : `${SIDE_NAMES[g.turn]}投降`;
     $('#resign').disabled = online && !s.canResign;
   }
   const after = online && g.over && s.status !== 'error';

@@ -16,7 +16,7 @@
 - 斷線重連後恢復棋局
 - 桌機與手機都能玩（單一 RWD 介面）
 - 貓貓棋子：畫風沿用 Yarncat 的像素貓（見第 10 節）
-- 跟電腦下（進行中，見第 13 節里程碑 7）：模型由另一個專案 chess-zero 自我對弈訓練，匯出 ONNX，在瀏覽器的 Web Worker 裡跑，不需要後端
+- 跟電腦下（可以玩，還在調，見第 13 節里程碑 7）：模型由另一個專案 chess-zero 自我對弈訓練，匯出 ONNX，在瀏覽器的 Web Worker 裡跑，不需要後端
 
 **不做**
 - 帳號、積分、排行榜
@@ -318,6 +318,9 @@
 │   ├── board.js        # 棋盤繪製、拖放／點擊走子、升變選單
 │   ├── sprite.js       # 長方形資料轉 SVG：4 鄰描邊、依光源自動上亮暗色；棋子置中，表情照固定畫框
 │   ├── clock.js        # 棋鐘：時制選項、雙方剩下的時間、顯示格式（純計算，不碰 DOM）
+│   ├── ai.js           # 跟電腦下（主執行緒）：開 worker、載入模型、交出 FEN 和 repeats、收回走法（不碰 DOM、不碰棋局）
+│   ├── ai-worker.js    # Web Worker：訊息 init／move／bench，一個一個交給 ai-engine.js
+│   ├── ai-engine.js    # onnxruntime-web 跑網路、合法走法 softmax、一步殺檢查、挑步（worker 和 node --test 共用）
 │   ├── ai-encode.js    # AI 的盤面編碼（20 張 8×8 平面）和走法編號（4672 種），跟 chess-zero 的 Rust 一致（純函式）
 │   ├── chat.js         # 聊天畫面：聊天紀錄、表情按鈕、名牌旁的對話泡泡（訊息收送在 session.js）
 │   └── storage.js      # localStorage／sessionStorage 存取（全部包 try/catch）
@@ -329,13 +332,19 @@
 │   ├── chess.js        # 1.4.0 的 ESM 版，原封不動，不依賴 CDN
 │   ├── chess.js.LICENSE  # BSD-2-Clause
 │   ├── peerjs.min.js   # 1.5.5 的 UMD 版，原封不動（index.html 用 <script defer> 載入）
-│   └── peerjs.LICENSE  # MIT
+│   ├── peerjs.LICENSE  # MIT
+│   ├── onnxruntime-web/  # 1.31.1 的 ort.wasm.min.mjs、ort-wasm-simd-threaded.mjs／.wasm，原封不動
+│   └── onnxruntime-web.LICENSE  # MIT
+├── ai/
+│   └── net_0085.onnx   # chess-zero 4070 訓練 47 小時的 10 × 128 網路（float32，12.9 MB）
 ├── tools/
 │   ├── serve.mjs       # 本機開發用的靜態伺服器（只聽 127.0.0.1）
-│   └── pieces.html     # 棋子、表情預覽頁
-└── tests/              # node --test：game.js、clock.js、protocol.js、session.js、storage.js、ai-encode.js、棋子和表情資料
+│   ├── pieces.html     # 棋子、表情預覽頁
+│   └── ai-bench.html   # 電腦的速度：載入時間、一次評估幾毫秒、自己下 10 步
+└── tests/              # node --test：game.js、clock.js、protocol.js、session.js、storage.js、ai-encode.js、ai-engine.js、棋子和表情資料
     └── fixtures/
-        └── encoding.jsonl  # chess-zero 匯出的編碼對照表（30 盤、4,980 個局面，2.0 MB）；Rust 的規則或編碼改了要重新產生
+        ├── encoding.jsonl  # chess-zero 匯出的編碼對照表（30 盤、4,980 個局面，2.0 MB）；Rust 的規則或編碼改了要重新產生
+        └── onnx-net_0085.json  # chess-zero 的 PyTorch 對 200 個局面算的合法走法 logit 和價值；換模型要一起重新產生
 ```
 
 連線分兩層，中間用 **link** 接：`{ send(msg), close(waitMs), onMessage(fn), onClose(fn) }`。
@@ -453,4 +462,25 @@
 7. **跟電腦下**（進行中）：模型由 chess-zero 訓練，這裡只負責在瀏覽器裡跑
    - 已完成：`js/ai-encode.js`（盤面編碼、走法編號）和 `tests/ai-encode.test.js`：用 `Game` 重播 chess-zero 匯出的 30 盤，4,980 個局面的編碼、108,989 個走法編號逐一比對。`Game` 多了唯讀的 `repeats`（重複平面要用）
    - 合法走法的集合不在這裡比：chess-zero 的 `tools/crosscheck.mjs` 已經拿 `game.js` 逐步比過
-   - 還沒做：`js/ai-worker.js`（onnxruntime-web 載入模型、搜尋）、`js/ai.js`（開 worker、接上本機對下）、大廳的入口、`ai/*.onnx`、`vendor/onnxruntime-web/`
+   - 已完成（2026-12-17）：跟電腦下可以玩，模型是 chess-zero 的 `net_0085`（10 × 128，4070 訓練 47 小時）
+     - `js/ai-engine.js`：onnxruntime-web（WASM、單執行緒）跑網路，只取合法走法再 softmax。不搜尋；有一步殺就殺
+       （網路本身認得一步殺的約六成）。`temperature` 0 走機率最高的，大於 0 照機率抽，留給之後做弱一點的對手
+     - `js/ai-worker.js`：訊息 `init`、`move`、`bench`，每個帶 `id`；onnxruntime 的 session 不能同時跑，請求排隊一個一個做
+     - `js/ai.js`：`new Ai()` 開 worker、在背景載入模型；`move(fen, repeats)` 回傳電腦的一步。載入失敗之後每個請求都回同一個錯誤
+     - 接上本機對下：跟電腦下是本機對下的一種，`main.js` 多一個 `aiColor`（電腦執哪一方）。
+       輪到電腦就請 worker 想一步；想好的時候棋局變了（悔棋、新局）就丟掉。不計時
+     - 悔棋收回到輪到你（`undoTarget` 照 lichess 的規則，由你要求）。沒有提和按鈕（電腦不接受）；
+       電腦在可以要求和棋、而且自己的價值小於 0 時要求和棋；電腦不投降
+     - 大廳多一張「跟電腦下」卡片：執白、執黑、隨機。狀態列：電腦載入中（第一次下載約 13 MB）、電腦思考中、載入失敗
+     - `tests/ai-engine.test.js`：chess-zero 的 `tools/onnx_fixture.py` 用 PyTorch 算 200 個局面，這裡用 `ai-encode.js` 編碼、
+       onnxruntime-web 跑同一個網路比：logit 最大差 1.9e-5、價值 4.6e-6、機率 2.5e-6，第一名走法 200 個全一致；
+       合法走法的集合（chess.js）跟 Rust 一樣。Node 上一個局面約 19 ms
+     - `tools/serve.mjs` 多了 `.wasm`、`.onnx` 的 MIME 類型（`.wasm` 要 `application/wasm` 才能串流編譯）
+   - 實測（headless Edge，這台桌機）：模型載入 421 ms、一次評估 24.6 ms、每步 28–51 ms；`crossOriginIsolated` 是 false，單執行緒。
+     跟電腦下的流程（你執白、你執黑、悔棋）在 headless Edge 上點過，主控台沒有錯誤
+   - 還沒做：
+     - 手機上量速度（目標一步 2 秒內）：部署之後開 `tools/ai-bench.html`
+     - 三種強度：挑三份權重，或同一份用不同的 `temperature`、搜尋次數
+     - 搜尋：要不要做、搜幾次，等手機的速度量出來再決定
+     - 開局都一樣：網路在開局給 e2e4 100%，電腦執白每盤都下 1.e4
+     - 大檔怎麼放：`ai/net_0085.onnx` 12.9 MB、`ort-wasm-simd-threaded.wasm` 14.8 MB。直接進 repo、Git LFS，或模型轉 fp16 減半
