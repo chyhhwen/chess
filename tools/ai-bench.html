@@ -12,17 +12,17 @@
 <body>
 <h1>AI 速度</h1>
 <p>開發用：在這台裝置的瀏覽器裡載入模型、量一次評估幾毫秒，再讓電腦從開局自己下 10 步。
-網址可以加 <code>?model=ai/xxx.onnx</code> 換模型。</p>
+三種強度的網路一樣大，速度也一樣，預設量「強」；網址可以加 <code>?model=../ai/xxx.onnx</code> 換模型。</p>
 <p id="progress"></p>
 <pre id="out">載入中…</pre>
 <script type="module">
-import { MODEL } from '../js/ai.js';
+import { LEVELS } from '../js/ai.js';
 const out = document.getElementById('out');
 const log = s => { out.textContent += '\n' + s; };
 out.textContent = '';
-// 沒給 ?model 就用網站現在的模型（知道檔案大小，進度才有百分比）
+// 沒給 ?model 就用網站最強的那個模型（知道檔案大小，進度才有百分比）
 const custom = new URLSearchParams(location.search).get('model');
-const model = custom ? new URL(custom, location.href).href : MODEL;
+const model = custom ? new URL(custom, location.href).href : LEVELS.at(-1).model;
 const worker = new Worker(new URL('../js/ai-worker.js', import.meta.url), { type: 'module' });
 let next = 0;
 const pending = new Map();

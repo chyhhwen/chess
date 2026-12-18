@@ -17,7 +17,7 @@ import { newRoomCode, parseRoomCode, hostPeerId } from './protocol.js';
 import { Session, GRACE_MS, ABANDON_MS } from './session.js';
 import { hostRoom, joinRoom, keepTrying } from './net.js';
 import { saveGame, loadGame, removeGame, listGames, getTab, setTab, clearTab, AUTO_RESUME_MS } from './storage.js';
-import { Ai } from './ai.js';
+import { Ai, LEVELS } from './ai.js';
 
 /** 加入者重連時，每次嘗試最多等多久（第 8 節） */
 const REJOIN_TIMEOUT = 10000;
@@ -142,6 +142,8 @@ for (const id of ['create-time', 'local-time']) {
   $(`#${id}`).insertAdjacentHTML('beforeend', TIME_CONTROLS.map((tc, i) =>
     `<label><input type="radio" name="${id}" value="${i}"${i === 0 ? ' checked' : ''}><span>${timeControlName(tc)}</span></label>`).join(''));
 }
+$('#ai-level').insertAdjacentHTML('beforeend', LEVELS.map(l =>
+  `<label><input type="radio" name="ai-level" value="${l.id}"${l.id === 'medium' ? ' checked' : ''}><span>${l.name}</span></label>`).join(''));
 const pickedTime = id => TIME_CONTROLS[$(`input[name="${id}"]:checked`).value];
 
 $('#create').addEventListener('click', () => createRoom($('input[name="color"]:checked').value, pickedTime('create-time')));
@@ -149,7 +151,8 @@ $('#local').addEventListener('click', () => startLocal(pickedTime('local-time'))
 $('#vs-ai').addEventListener('click', () => {
   const pick = $('input[name="ai-color"]:checked').value;   // 你執的顏色
   const me = pick === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : pick;
-  startLocal(null, opposite(me));
+  const level = LEVELS.find(l => l.id === $('input[name="ai-level"]:checked').value);
+  startLocal(null, { color: opposite(me), level });
 });
 $('#join-form').addEventListener('submit', e => {
   e.preventDefault();
@@ -402,7 +405,7 @@ function toLobby() {
   renderLobby();
 }
 
-/** 本機對下。computer：跟電腦下時電腦執哪一方（'w'／'b'），兩個人對下不給 */
+/** 本機對下。computer：跟電腦下時 { color: 電腦執哪一方（'w'／'b'）, level: LEVELS 的一項 }，兩個人對下不給 */
 function startLocal(timeControl, computer = null) {
   newFlow();
   closeOnline();
@@ -410,17 +413,18 @@ function startLocal(timeControl, computer = null) {
   if (computer) startAi(computer);
   newLocalGame(timeControl);
   roomCode = null;
-  orientation = computer ? opposite(computer) : 'w';
+  orientation = computer ? opposite(computer.color) : 'w';
   show('game');
   render();
 }
 
 /** 開 worker、在背景下載、載入模型（過程中更新進度條）；載入好或失敗都重畫（狀態列會變） */
-function startAi(computer) {
-  aiColor = computer;
+function startAi({ color, level }) {
+  aiColor = color;
   aiLoaded = false;
   aiLoad = null;
   const a = ai = new Ai({
+    level,
     onProgress: p => {
       if (ai !== a) return;
       aiLoad = p;
@@ -873,7 +877,7 @@ function bubbleFor(color) {
 }
 
 function renderHeader() {
-  $('#mode').textContent = mode === 'local' ? (aiColor ? '跟電腦下' : '本機對下') : mode === 'online' && roomCode ? `線上對局・房間 ${roomCode}` : '';
+  $('#mode').textContent = mode === 'local' ? (aiColor ? `跟電腦下・${ai.level.name}` : '本機對下') : mode === 'online' && roomCode ? `線上對局・房間 ${roomCode}` : '';
   const conn = $('#conn');
   const s = screen === 'game' && mode === 'online' ? session : null;
   conn.hidden = !s;

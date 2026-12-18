@@ -2,16 +2,25 @@
 // 不碰 DOM、不碰棋局：棋局怎麼走、什麼時候輪到電腦，由 main.js 決定。
 //
 // 用法：
-//   const ai = new Ai({ onProgress });         // 馬上開始在背景下載、載入模型
+//   const ai = new Ai({ level, onProgress });  // level 是 LEVELS 的一項；馬上開始在背景下載、載入模型
 //   const { uci } = await ai.move(game.fen, game.repeats);
 //   ai.close();                                // 不用了就關掉 worker
 // 模型下載或載入失敗：ready 和之後的每個 move() 都會 reject 同一個錯誤。
 
+const model = (file, bytes) => ({ url: new URL(`../ai/${file}`, import.meta.url).href, bytes });
+
 /**
- * 現在網站用的模型（chess-zero 4070 訓練 net_0085，10 × 128）。
- * bytes 是檔案大小，算下載進度用（伺服器會壓縮，瀏覽器看不到原本的大小）；換模型要跟著改（tests/ai-engine.test.js 會比對）
+ * 三種強度，由弱到強：同一次訓練（chess-zero，10 × 128）不同時期的網路，都不搜尋。
+ * 強度是用 chess-zero 的 tools/levels.py 實際對下量的，見架構文件里程碑 7；換了模型或 temperature 要重新量。
+ * - temperature：見 ai-engine.js 的 choose。0 是每次都走它覺得最好的那步，越大越隨便
+ * - model.bytes：檔案大小，算下載進度用（伺服器會壓縮，瀏覽器看不到原本的大小）；
+ *   換模型要跟著改（tests/ai-engine.test.js 會比對）
  */
-export const MODEL = { url: new URL('../ai/net_0085.onnx', import.meta.url).href, bytes: 12_886_984 };
+export const LEVELS = [
+  { id: 'easy', name: '弱', model: model('net_0003.onnx', 12_886_984), temperature: 1 },
+  { id: 'medium', name: '中', model: model('net_0010.onnx', 12_886_984), temperature: 0 },
+  { id: 'hard', name: '強', model: model('net_0085.onnx', 12_886_984), temperature: 0 },
+];
 
 export class Ai {
   #worker;
@@ -19,6 +28,8 @@ export class Ai {
   #pending = new Map();   // id → { resolve, reject }
   #failed = null;         // 載入失敗或 worker 掛掉的錯誤
   #onProgress;
+  /** 這個電腦的強度（LEVELS 的一項） */
+  level;
   /** 模型載入好就 resolve（值是載入花的毫秒數，含下載），失敗就 reject */
   ready;
 
@@ -26,7 +37,8 @@ export class Ai {
    * onProgress({ loaded, total, done })：下載進度，最多每 0.1 秒一次。loaded、total 是位元組（解壓縮後），
    * total 不知道時是 null；done 是下載完了、正在準備（編譯 WASM、載入模型），之後 ready 才會 resolve
    */
-  constructor({ model = MODEL, onProgress } = {}) {
+  constructor({ level, onProgress }) {
+    this.level = level;
     this.#onProgress = onProgress;
     this.#worker = new Worker(new URL('./ai-worker.js', import.meta.url), { type: 'module' });
     this.#worker.onmessage = ({ data }) => {
@@ -45,7 +57,7 @@ export class Ai {
       e.preventDefault();
       this.#fail(new Error(e.message || '電腦的程式載入失敗'));
     };
-    this.ready = this.#ask({ type: 'init', model }).then(r => r.ms, err => {
+    this.ready = this.#ask({ type: 'init', model: level.model }).then(r => r.ms, err => {
       this.#fail(err);
       throw err;
     });
@@ -57,11 +69,11 @@ export class Ai {
 
   /**
    * 電腦在這個局面要走哪一步。回傳 { uci, value, prob, reason, ms }（見 ai-engine.js 的 choose）。
-   * repeats：Game 的 repeats。temperature：0 是每次都走它覺得最好的那步，越大越隨便
+   * repeats：Game 的 repeats。多隨便看這個強度的 temperature
    */
-  async move(fen, repeats, { temperature = 0 } = {}) {
+  async move(fen, repeats) {
     await this.ready;
-    return this.#ask({ type: 'move', fen, repeats, temperature });
+    return this.#ask({ type: 'move', fen, repeats, temperature: this.level.temperature });
   }
 
   /** 這台裝置評估一個局面平均幾毫秒 */

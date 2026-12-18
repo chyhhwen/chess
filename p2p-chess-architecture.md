@@ -336,7 +336,7 @@
 │   ├── onnxruntime-web/  # 1.31.1 的 ort.wasm.min.mjs、ort-wasm-simd-threaded.mjs／.wasm，原封不動
 │   └── onnxruntime-web.LICENSE  # MIT
 ├── ai/
-│   └── net_0085.onnx   # chess-zero 4070 訓練 47 小時的 10 × 128 網路（float32，12.9 MB）
+│   └── net_0003.onnx、net_0010.onnx、net_0085.onnx  # 弱、中、強：chess-zero 同一次訓練不同時期的 10 × 128 網路（float32，各 12.9 MB）
 ├── tools/
 │   ├── serve.mjs       # 本機開發用的靜態伺服器（只聽 127.0.0.1）
 │   ├── pieces.html     # 棋子、表情預覽頁
@@ -344,7 +344,7 @@
 └── tests/              # node --test：game.js、clock.js、protocol.js、session.js、storage.js、ai-encode.js、ai-engine.js、棋子和表情資料
     └── fixtures/
         ├── encoding.jsonl  # chess-zero 匯出的編碼對照表（30 盤、4,980 個局面，2.0 MB）；Rust 的規則或編碼改了要重新產生
-        └── onnx-net_0085.json  # chess-zero 的 PyTorch 對 200 個局面算的合法走法 logit 和價值；換模型要一起重新產生
+        └── onnx-net_XXXX.json  # 三個模型各一份：chess-zero 的 PyTorch 對 200 個局面算的合法走法 logit 和價值；換模型要一起重新產生
 ```
 
 連線分兩層，中間用 **link** 接：`{ send(msg), close(waitMs), onMessage(fn), onClose(fn) }`。
@@ -462,6 +462,12 @@
 7. **跟電腦下**（進行中）：模型由 chess-zero 訓練，這裡只負責在瀏覽器裡跑
    - 已完成：`js/ai-encode.js`（盤面編碼、走法編號）和 `tests/ai-encode.test.js`：用 `Game` 重播 chess-zero 匯出的 30 盤，4,980 個局面的編碼、108,989 個走法編號逐一比對。`Game` 多了唯讀的 `repeats`（重複平面要用）
    - 合法走法的集合不在這裡比：chess-zero 的 `tools/crosscheck.mjs` 已經拿 `game.js` 逐步比過
+   - 已完成（2026-12-18）：三種強度。`ai.js` 的 `LEVELS` 記每一級的模型和 `temperature`，`new Ai({ level, onProgress })`；
+     大廳的「跟電腦下」卡片多一排「強度」（預設中），對局時標題顯示「跟電腦下・中」。選到哪一級才下載那個模型
+     - 弱 `net_0003`、`temperature` 1；中 `net_0010`；強 `net_0085`（都不搜尋、有一步殺就殺）
+     - 照網站的走法規則對下（chess-zero 的 `tools/levels.py`，每對 400 盤）：強對中 95.6%、中對弱 98.4%、
+       弱對「只算子力、看 1 層」85.5%。對真人的強度沒量過
+     - `tests/ai-engine.test.js` 三個模型都跟 PyTorch 比：logit 最大差 1.9e-5，第一名走法各 200 個全一致
    - 已完成（2026-12-17）：跟電腦下可以玩，模型是 chess-zero 的 `net_0085`（10 × 128，4070 訓練 47 小時）
      - `js/ai-engine.js`：onnxruntime-web（WASM、單執行緒）跑網路，只取合法走法再 softmax。不搜尋；有一步殺就殺
        （網路本身認得一步殺的約六成）。`temperature` 0 走機率最高的，大於 0 照機率抽，留給之後做弱一點的對手
@@ -478,11 +484,11 @@
      - 下載進度條：模型還沒載入好時，狀態列下面有進度條（「電腦下載中 45%」，下載完、編譯 WASM 和載入模型時是「電腦準備中」），
        輪到你時也顯示。用瀏覽器原生的 `<progress>`，顏色跟著主題。
        GitHub Pages 用 gzip 傳（`.wasm` 14.8 MB → 3.9 MB、模型 12.9 MB → 11.9 MB，實際約 16 MB），瀏覽器看到的
-       `Content-Length` 是壓縮後的大小、讀到的卻是解壓縮後的，所以檔案原本的大小記在程式裡（`ai.js` 的 `MODEL.bytes`、
+       `Content-Length` 是壓縮後的大小、讀到的卻是解壓縮後的，所以檔案原本的大小記在程式裡（`ai.js` 的 `LEVELS`、
        `ai-engine.js` 的 `WASM.bytes`），`tests/ai-engine.test.js` 檢查跟實際檔案一樣。
        沒記大小、伺服器又有壓縮時（例如 `ai-bench.html` 換別的模型），進度條沒有百分比，只顯示下載了幾 MB
      - 大檔直接放進 repo：`ai/net_0085.onnx` 12.9 MB、`ort-wasm-simd-threaded.wasm` 14.8 MB（GitHub 單檔 50 MB 以上才警告）。
-       換模型時舊檔會一直留在 git 歷史裡；之後要常換模型或放三個模型，再考慮模型轉 fp16（約減半，要測 onnxruntime-web 跑不跑得動）
+       換模型時舊檔會一直留在 git 歷史裡；之後要常換模型，再考慮模型轉 fp16（約減半，要測 onnxruntime-web 跑不跑得動）
        或 Git LFS（據了解 GitHub Pages 從分支部署時不會把 LFS 的指標換成真正的檔案，要改用 Actions 部署，用之前先確認）
      - `tests/ai-engine.test.js`：chess-zero 的 `tools/onnx_fixture.py` 用 PyTorch 算 200 個局面，這裡用 `ai-encode.js` 編碼、
        onnxruntime-web 跑同一個網路比：logit 最大差 1.9e-5、價值 4.6e-6、機率 2.5e-6，第一名走法 200 個全一致；
@@ -494,6 +500,5 @@
      WASM 和模型各只下載一次
    - 還沒做：
      - 手機上量速度（目標一步 2 秒內）：部署之後開 `tools/ai-bench.html`
-     - 三種強度：挑三份權重，或同一份用不同的 `temperature`、搜尋次數
      - 搜尋：要不要做、搜幾次，等手機的速度量出來再決定
-     - 開局都一樣：網路在開局給 e2e4 100%，電腦執白每盤都下 1.e4
+     - 中、強的開局都一樣：`net_0085` 在開局給 e2e4 100%，執白每盤都下 1.e4（弱是用抽的，會變）

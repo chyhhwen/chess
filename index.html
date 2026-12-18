@@ -63,6 +63,9 @@
     <section class="card" aria-labelledby="ai-title">
       <h2 id="ai-title">跟電腦下</h2>
       <p>電腦是自己跟自己下棋學會的，不計時。</p>
+      <fieldset class="seg" id="ai-level">
+        <legend>強度</legend>
+      </fieldset>
       <fieldset class="seg">
         <legend>你執</legend>
         <label><input type="radio" name="ai-color" value="random" checked><span>隨機</span></label>
@@ -124,7 +127,7 @@
     <p class="status" id="status" aria-live="polite"></p>
     <p class="note" id="note" hidden></p>
     <div class="ai-load" id="ai-load" hidden>
-      <div class="ai-load-row"><span id="ai-load-text"></span><span>第一次要下載約 16 MB，之後會快很多</span></div>
+      <div class="ai-load-row"><span id="ai-load-text"></span><span>每種強度第一次要下載約 12–16 MB，之後會快很多</span></div>
       <progress id="ai-progress" max="1" aria-labelledby="ai-load-text"></progress>
     </div>
     <div class="requests" id="requests" aria-live="polite" hidden></div>
