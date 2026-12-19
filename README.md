@@ -2,6 +2,10 @@
 
 部署在 GitHub Pages 上的雙人西洋棋，棋子是像素貓。兩個瀏覽器用 WebRTC 直接連線對下，不需要遊戲伺服器。
 
+[![P2P 西洋棋預告片](trailer/poster.jpg)](trailer/chess-trailer.mp4)
+
+[▶ 看預告片](trailer/chess-trailer.mp4)（76 秒，有聲音）
+
 > **目前進度：里程碑 5（棋鐘）完成，里程碑 7（跟電腦下）進行中**。已經可以用房間碼或邀請連結連線對下，可以選時制；提和、悔棋、投降、再來一局、聊天送表情、匯出 PGN 都能用；重新整理、關掉分頁、網路斷掉都能接回同一盤。
 > 跟電腦下已經可以玩（三種強度、還沒在手機上測過）。音效、走子動畫還沒做。
 > 完整規劃見[架構文件](p2p-chess-architecture.md)。
@@ -176,6 +180,7 @@ pieces/emotes.js    聊天表情（像素貓臉）的圖
 vendor/chess.js     chess.js 1.4.0，負責產生和驗證走法
 vendor/peerjs.min.js  PeerJS 1.5.5，負責配對和 WebRTC 連線
 vendor/onnxruntime-web/  onnxruntime-web 1.31.1（只有 WASM 版的三個檔），跑電腦的模型
+trailer/            預告片（720p）和封面圖；原始檔在 chess-zero 的 trailer/source/
 tools/              本機伺服器、棋子和表情的預覽頁、電腦的速度頁
 tests/              node --test 的測試
 ```
@@ -188,8 +193,8 @@ tests/              node --test 的測試
 
 | 範圍 | 授權 | 說明 |
 |---|---|---|
-| 程式碼（`pieces/`、`vendor/` 以外） | MIT | 見 [LICENSE](LICENSE) |
-| 棋子、表情圖（`pieces/`） | PolyForm Noncommercial 1.0.0 | 從 [Yarncat](https://github.com/chyhhwen/Yarncat) 衍生，**不能商業使用**，見 [pieces/LICENSE](pieces/LICENSE) |
+| 程式碼（`pieces/`、`trailer/`、`vendor/` 以外） | MIT | 見 [LICENSE](LICENSE) |
+| 棋子、表情圖（`pieces/`）、預告片（`trailer/`） | PolyForm Noncommercial 1.0.0 | 從 [Yarncat](https://github.com/chyhhwen/Yarncat) 衍生，**不能商業使用**，見 [pieces/LICENSE](pieces/LICENSE) |
 | chess.js（`vendor/chess.js`） | BSD-2-Clause | © Jeff Hlywa，見 [vendor/chess.js.LICENSE](vendor/chess.js.LICENSE) |
 | PeerJS（`vendor/peerjs.min.js`） | MIT | © Michelle Bu and Eric Zhang，見 [vendor/peerjs.LICENSE](vendor/peerjs.LICENSE) |
 
