@@ -19,7 +19,7 @@ const model = (file, bytes) => ({ url: new URL(`../ai/${file}`, import.meta.url)
 export const LEVELS = [
   { id: 'easy', name: '弱', model: model('net_0003.onnx', 12_886_984), temperature: 1 },
   { id: 'medium', name: '中', model: model('net_0010.onnx', 12_886_984), temperature: 0 },
-  { id: 'hard', name: '強', model: model('net_0085.onnx', 12_886_984), temperature: 0 },
+  { id: 'hard', name: '強', model: model('net_0125.onnx', 12_886_984), temperature: 0 },
 ];
 
 export class Ai {
