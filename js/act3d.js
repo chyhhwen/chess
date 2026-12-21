@@ -1,4 +1,4 @@
-// 3D 棋盤：點到棋子時做的動作（照預告片「棋子，全都是貓」那段，一種棋子一個）。
+// 3D 棋盤：點到棋子時做的動作、被拿起來時的掙扎（照預告片「棋子，全都是貓」那段，一種棋子一個）。
 // 這裡只算「第幾 % 的時候每個部位在哪」，不碰 three.js，node --test 測得到（tests/act3d.test.js）；畫由 board3d.js 做。
 //
 // - 士兵：剛學會走路，左右搖著跳兩下      - 騎士：看到就撲，蹲一下往前撲再跳回來
@@ -10,7 +10,7 @@
 /** 每種棋子拆成幾個會各自動的部位：layers 是 PIECES_3D 的第幾層，pivot 是轉動、縮放的中心 [x, y] */
 export const ACT_PARTS = {
   p: { all: { layers: [0], pivot: [0.5, 0] } },
-  n: { all: { layers: [0], pivot: [0.5, 0] } },
+  n: { all: { layers: [0, 1, 2, 3], pivot: [0.5, 0] }, pawL: { layers: [4], pivot: [-2.5, 11] }, pawR: { layers: [5], pivot: [3.5, 11] } },
   b: { still: { layers: [0, 1], pivot: [0, 0] }, pawUp: { layers: [2], pivot: [2, 15] }, pawDown: { layers: [3], pivot: [2, 10] } },
   r: { still: { layers: [0, 2], pivot: [0, 0] }, cat: { layers: [1], pivot: [0.5, 13] } },
   q: { body: { layers: [0], pivot: [0.5, 0] }, head: { layers: [1, 2], pivot: [0.5, 14] } },
@@ -47,6 +47,7 @@ const POSES = {
   n(t) {
     const out = bump(t, 0.2, 0.6), back = bump(t, 0.68, 0.95);
     return {
+      parts: { pawL: { z: 3 * out }, pawR: { z: 3 * out } },   // 撲出去時前腳伸得更長
       whole: {
         y: 11 * out + 4 * back,
         z: 8 * hold(t, 0.2, 0.55, 0.68, 0.95),
@@ -85,9 +86,31 @@ const POSES = {
 
 const REST = { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0, sx: 1, sy: 1 };
 
+// 被拿起來（拖曳中）：s 是拿起來幾秒，一直重複到放開。身體拉長一點，整隻的左右甩由 board3d.js 照手的速度算
+const HELD = {
+  p: s => ({ whole: { rz: 0.16 * sin(11 * s), ry: 0.25 * sin(5.5 * s), ...squash(-0.07 - 0.04 * sin(11 * s)) } }),          // 扭來扭去
+  n: s => ({ whole: { rx: 0.15 * sin(6.5 * s), ...squash(-0.04) }, parts: { pawL: { y: 2 * sin(13 * s), z: 2 * Math.cos(13 * s) }, pawR: { y: -2 * sin(13 * s), z: -2 * Math.cos(13 * s) } } }),   // 前腳在空中一直划
+  b: s => ({ whole: { rz: 0.05 * sin(7 * s) }, parts: { pawUp: { y: 2.5 * sin(16 * s) }, pawDown: { y: -2.5 * sin(16 * s) } } }),   // 抱著柱子猛抓
+  r: s => ({ whole: { rz: 0.05 * sin(9 * s) }, parts: { cat: { y: 2 + 1.2 * sin(6 * s), ry: 0.6 * sin(4 * s) } } }),        // 箱子晃，貓探出來東張西望
+  q: s => ({ whole: { ry: 0.3 * sin(4 * s), ...squash(-0.05) }, parts: { head: { rz: 0.18 * sin(6 * s) } } }),              // 優雅地搖頭
+  k: s => ({ whole: squash(-0.05 - 0.02 * sin(8 * s)), parts: { head: { rz: 0.08 * sin(4 * s) }, crown: { y: 3 * Math.abs(sin(8 * s)), rz: 0.08 * sin(4 * s) } } }),   // 皇冠一直跳
+};
+/** 剛拿起來時，從原本的姿勢花幾秒變成掙扎的姿勢 */
+const HELD_IN = 0.2;
+
+/** 棋子 type 被拿起來 s 秒時的姿勢，格式跟 actPose 一樣 */
+export function heldPose(type, s) {
+  const { whole, parts = {} } = HELD[type](s);
+  const k = smooth(span(s, 0, HELD_IN));
+  const mix = p => Object.fromEntries(Object.entries(REST).map(([f, v]) => [f, v + ((p?.[f] ?? v) - v) * k]));
+  return fullPose(type, { whole: mix(whole), parts: Object.fromEntries(Object.keys(parts).map(n => [n, mix(parts[n])])), shut: s % 2 > 1.85 });
+}
+
 /** 棋子 type 的動作在 t（0 到 1）時的姿勢：{ whole, parts: { 部位: … }, shut: 有沒有閉眼 } */
-export function actPose(type, t) {
-  const { whole, parts = {}, shut = false } = POSES[type](t);
+export const actPose = (type, t) => fullPose(type, POSES[type](t));
+
+/** 沒寫到的部位、數值補成原本的姿勢 */
+function fullPose(type, { whole, parts = {}, shut = false }) {
   return {
     whole: { ...REST, ...whole },
     parts: Object.fromEntries(Object.keys(ACT_PARTS[type]).map(k => [k, { ...REST, ...parts[k] }])),

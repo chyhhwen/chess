@@ -1,7 +1,7 @@
-// 3D 棋盤的方塊貓（js/voxel.js）：形狀跟圖層一樣、前後對稱、每一面朝外，手機畫得動
+// 3D 棋盤的方塊貓（js/voxel.js）：形狀跟圖層一樣、前後對稱、背面沒有臉、每一面朝外，手機畫得動
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { voxelize, voxelMesh, insideDistance, hexToRgb, closedEyes, voxelPoints, MAX_HALF } from '../js/voxel.js';
+import { voxelize, voxelMesh, insideDistance, hexToRgb, closedEyes, hideFace, voxelPoints, MAX_HALF } from '../js/voxel.js';
 import { PIECES_3D, PALETTES } from '../pieces/cats.js';
 
 const unkey = k => k.split(',').map(Number);
@@ -25,22 +25,28 @@ test('離輪廓的距離：貼著外面是 1，往裡面加 1', () => {
 });
 
 for (const [k, layers] of Object.entries(PIECES_3D)) {
-  test(`方塊貓 ${k}：從正面看跟 2D 本體的形狀一樣，前後對稱`, () => {
+  test(`方塊貓 ${k}：從正面看跟 2D 本體的形狀一樣${k === 'n' ? '' : '，前後對稱'}`, () => {
     const vox = voxelize(layers);
     const front = new Set();
     for (const key of vox.keys()) {
       const [x, y, z] = unkey(key);
       front.add(`${x},${y}`);
+      if (k === 'n') {                 // 騎士往前撲，前後不一樣；整隻不能比一格（24 個像素）長太多
+        assert.ok(z >= -14 && z < 17, `${key} 太長`);
+        continue;
+      }
       assert.ok(z >= -MAX_HALF && z < MAX_HALF, '厚度不超過上限');
       assert.ok(vox.has(`${x},${y},${-z - 1}`), `${key} 前後對稱`);
     }
     assert.deepEqual([...front].sort(), [...silhouette(layers)].sort());
   });
 
-  test(`方塊貓 ${k}：眼睛（det）兩面都看得到`, () => {
+  // 主教是側身的造型，兩面都是側臉
+  test(`方塊貓 ${k}：眼睛（det）正面看得到，背面${k === 'b' ? '也有' : '沒有'}`, () => {
     const vox = voxelize(layers);
     const eyes = [...vox].filter(([, c]) => c === 'G').map(([key]) => unkey(key)[2]);
-    assert.ok(eyes.some(z => z > 0) && eyes.some(z => z < 0));
+    assert.ok(eyes.some(z => z > 0));
+    assert.equal(eyes.some(z => z < 0), k === 'b');
   });
 
   for (const side of ['w', 'b']) {
@@ -69,6 +75,20 @@ test('閉眼的版本：形狀一樣，眼睛的顏色不見了', () => {
     assert.deepEqual([...shut.keys()].sort(), [...open.keys()].sort());
     assert.ok(![...shut.values()].some(c => c === 'G' || c === 'E'));
     assert.ok([...open.values()].some(c => c === 'G'), '張眼的版本有眼睛');
+  }
+});
+
+test('背對玩家的貓：從背面、上面、左右都看不到眼睛', () => {
+  const eye = Float32Array.from(hexToRgb(PALETTES.w.G)).join();
+  for (const [k, layers] of Object.entries(PIECES_3D)) {
+    const m = voxelMesh(k === 'b' ? hideFace(layers) : layers, PALETTES.w, true);
+    let front = 0;
+    for (let i = 0; i < m.colors.length; i += 3) {
+      if (m.colors.slice(i, i + 3).join() !== eye) continue;
+      assert.equal(m.normals[i + 2], 1, k);
+      front++;
+    }
+    assert.equal(front > 0, k !== 'b', `${k} 的正面還有眼睛（皇后轉圈時看得到）`);
   }
 });
 

@@ -3,22 +3,30 @@
 // 由 board.setView(這個物件) 掛上去，board.js 每次重畫時呼叫 draw()。
 // 2D 的格子還在（透明、疊在畫布上面），滑鼠、觸控、鍵盤、報讀照舊；它說是哪一格時用 squareAt() 問這裡。
 //
-// 相機固定在下方那一方的後面，跟 2D 一樣：翻轉棋盤只是把棋子換位置，貓永遠面向玩家（主教側身抓柱子）。
+// 相機固定在下方那一方的後面，跟 2D 一樣：翻轉棋盤只是把棋子換位置，
+// 下方那一方（我方）的貓面向對手、背對玩家，上方的面向玩家（對方的主教側身抓柱子）。
 // 不是一直重畫：盤面、拖曳、大小變了才畫一張（requestAnimationFrame），手機比較省電。
 // 動畫（參考預告片）：走子時貓跳到新的格子（拖曳放下的從手指放開的地方落下去），落地壓扁一下再彈回來；
 // 被吃掉的貓等對方落地時碎成小方塊飛散；平常每隔幾秒隨機一隻貓眨眼；
-// 點到棋子時牠會做自己的動作（act3d.js）。
+// 點到棋子時牠會做自己的動作，拖曳時會掙扎、跟著手甩來甩去（act3d.js）。
 // 只有動畫在跑的時候才一格一格重畫；系統設定「減少動態效果」時都不做。
 // three.js 很大（gzip 約 190 KB），切到 3D 才用 loadThree() 下載。
 import { PIECES_3D, PALETTES } from '../pieces/cats.js';
-import { voxelMesh, closedEyes, voxelPoints, hexToRgb } from './voxel.js';
-import { ACT_PARTS, ACT_MS, ACT_BITS, actPose } from './act3d.js';
+import { voxelMesh, closedEyes, hideFace, voxelPoints, hexToRgb } from './voxel.js';
+import { ACT_PARTS, ACT_MS, ACT_BITS, actPose, heldPose } from './act3d.js';
 
 /** 一個像素多大（一格是 1）：最寬的主教 26 個像素，比一格寬一點點（貓尾巴、貓抓柱會伸出去一點） */
 const VOXEL = 1 / 24;
 /** 拖曳中的棋子抬多高、選起來的棋子抬多高 */
 const LIFT = 0.35;
 const PICKED = 0.08;
+/** 拿起來要多久（毫秒）；像被拎著後頸：繞這個高度擺動，手每秒移動一格就歪幾弧度、最多歪多少，彈簧多硬、多快停 */
+const LIFT_MS = 160;
+const GRIP = 0.85;
+const SWING = 0.09;
+const SWING_MAX = 0.6;
+const SWING_SPRING = 90;
+const SWING_DAMP = 7;
 /** 棋盤貼圖的大小（像素） */
 const TEX = 1024;
 /** 相機從水平往上幾度 */
@@ -45,6 +53,10 @@ const GRAVITY = 14;
 const HIDDEN_LAYER = 1;
 
 const reducedMotion = () => !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+const clamp = (v, max) => Math.max(-max, Math.min(max, v));
+/** 棋子轉幾度：對方的面向玩家；我方（在下方的）背對玩家。主教的造型是側身，斜斜轉過去，才看得到背也看得到貓抓柱；騎士也斜一點，往前伸的前腳才不會被身體擋住 */
+const AWAY = { b: Math.PI * 0.3, n: Math.PI * 0.76 };
+const facing = (id, orientation) => (id[0] !== orientation ? 0 : AWAY[id[1]] ?? Math.PI);
 const ease = t => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2);
 
 let threeModule = null;
@@ -80,6 +92,7 @@ class Board3D {
   #meshes = [];
   #dragMesh = null;
   #dragAt = null;         // 拖曳中的棋子在哪（x, z）
+  #held = null;           // 拖曳中的棋子的動畫：{ sq, id, t0, last, at: 上一格的位置, tilt: [x, z], speed: [x, z], mesh, body, parts }
   #cells = [];
   #frame = 0;
   #prev = null;           // 上一次 draw 的盤面：{ orientation, ids: Map(格子 → 'wq' 這樣的代號) }，用來看哪顆棋子動了
@@ -176,21 +189,27 @@ class Board3D {
     this.#dragMesh = null;
     const acts = this.#acts;
     this.#acts = new Map();     // 還在原地的才留下來繼續做，走掉、被吃、拖起來的就不做了
+    const held = this.#held;
+    this.#held = null;
     for (const { sq, row, col, piece, cls } of cells) {
       if (!piece) continue;
+      const id = piece.color + piece.type;
       const material = cls.includes('check') ? this.#checkMaterial : this.#material;
-      const mesh = new this.#T.Mesh(this.#geometry(piece.color + piece.type), material);
+      const mesh = new this.#T.Mesh(this.#geometry(id), material);
       mesh.castShadow = mesh.receiveShadow = true;
       mesh.userData.sq = sq;
+      mesh.rotation.order = 'XZY';   // 先轉向，再照畫面的方向歪（拖曳時甩來甩去用）
+      mesh.rotation.y = facing(id, orientation);
       mesh.position.set(col - 3.5, cls.includes('selected') ? PICKED : 0, row - 3.5);
       if (cls.includes('ghost')) {
         this.#dragMesh = mesh;
         this.#place();
+        if (!reducedMotion()) this.#hold(held?.sq === sq && held.id === id ? held : { sq, id }, mesh);
       } else {
         if (this.#hops.has(sq)) this.#hops.get(sq).mesh = mesh;
         this.#meshes.push(mesh);
         const act = acts.get(sq);
-        if (act?.id === piece.color + piece.type) this.#startAct(sq, act, mesh);
+        if (act?.id === id) this.#startAct(sq, act, mesh);
       }
       this.#group.add(mesh);
     }
@@ -216,13 +235,14 @@ class Board3D {
         ? { from: this.#dragMesh.userData.sq, at: this.#dragAt, time: performance.now() }
         : null;
       this.#dragAt = null;
+      this.#held = null;
       return;
     }
     if (this.#pointer(x, y)) {
       const p = this.#raycaster.ray.intersectPlane(this.#floor, new this.#T.Vector3());
       if (p) this.#dragAt = [Math.max(-4.2, Math.min(4.2, p.x)), Math.max(-4.2, Math.min(4.2, p.z))];
     }
-    this.#place();
+    if (!this.#held) this.#place();   // 有動畫的話由 #stepHeld 擺
     this.#request();
   }
 
@@ -276,14 +296,15 @@ class Board3D {
     return -Math.round((Math.min(...xs) + Math.max(...xs)) / 2);
   }
 
-  /** 每種棋子的模型做一次就留著：放大、水平置中、腳底在 y = 0，顏色換成線性的。only：只要哪幾層 */
-  #geometry(id, shut = false, only = null) {
-    const cacheKey = `${id}:${shut ? 'shut' : ''}:${only ?? ''}`;
+  /** 每種棋子的模型做一次就留著：放大、水平置中、腳底在 y = 0，顏色換成線性的。only：只要哪幾層；away：背對玩家（預設看是不是我方） */
+  #geometry(id, { shut = false, only = null, away = id[0] === this.#prev?.orientation } = {}) {
+    const cacheKey = `${id}:${away ? 'away' : ''}:${shut ? 'shut' : ''}:${only ?? ''}`;
     let g = this.#geometries.get(cacheKey);
     if (g) return g;
     const T = this.#T;
     const all = PIECES_3D[id[1]], layers = only ? only.map(i => all[i]) : all;
-    const m = voxelMesh(shut ? closedEyes(layers) : layers, PALETTES[id[0]]);
+    const seen = away && id[1] === 'b' ? hideFace(layers) : layers;
+    const m = voxelMesh(shut ? closedEyes(seen) : seen, PALETTES[id[0]], away);
     g = new T.BufferGeometry();
     g.setAttribute('position', new T.BufferAttribute(m.positions, 3));
     g.setAttribute('normal', new T.BufferAttribute(m.normals, 3));
@@ -317,8 +338,13 @@ class Board3D {
       moves.push([gone[i][0], to, id]);
       gone.splice(i, 1);
     }
-    if (!moves.length || moves.length > 2) return;
     const now = performance.now();
+    // 拿起來又放回去：從放開的地方落回原來那格（還選著的話停在選取的高度）
+    if (drop && !moves.length && ids.has(drop.from) && ids.get(drop.from) === prev.ids.get(drop.from)) {
+      const y = cells.find(c => c.sq === drop.from).cls.includes('selected') ? PICKED : 0;
+      this.#hops.set(drop.from, { from: [drop.at[0], LIFT, drop.at[1]], to: at.get(drop.from), y, t0: now, ms: DROP_MS, height: 0 });
+    }
+    if (!moves.length || moves.length > 2) return;
     // 剩下沒對上的、而且是對方顏色的，就是被吃掉的（吃過路兵也是）：等走的那顆落地再碎掉
     const mover = moves[0][2][0];
     for (const [sq, id] of gone) {
@@ -326,7 +352,7 @@ class Board3D {
       const to = moves.find(([, t]) => t === sq) ?? moves[0];
       const [fx, fz] = at.get(to[0]), [tx, tz] = at.get(to[1]);
       const land = drop?.from === to[0] ? DROP_MS : Math.min(HOP_MAX_MS, HOP_MS + HOP_MS_PER_SQ * Math.hypot(tx - fx, tz - fz));
-      this.#burst(id, at.get(sq), now + land);
+      this.#burst(id, at.get(sq), now + land, facing(id, orientation));
     }
     for (const [from, to, id] of moves) {
       const [fx, fz] = at.get(from), [tx, tz] = at.get(to);
@@ -352,7 +378,7 @@ class Board3D {
       const m = h.mesh;
       m?.position.set(
         h.from[0] + (h.to[0] - h.from[0]) * e,
-        h.from[1] * (1 - e) + h.height * 4 * t * (1 - t),
+        h.from[1] * (1 - e) + (h.y ?? 0) * e + h.height * 4 * t * (1 - t),
         h.from[2] + (h.to[1] - h.from[2]) * e,
       );
       const u = (now - h.t0 - h.ms) / SQUASH_MS;   // 落地之後過了多久（0 到 1）
@@ -364,16 +390,18 @@ class Board3D {
   }
 
   /** 被吃掉的貓：先照原樣站著，到 at 的時候碎成小方塊往外飛、掉到棋盤上彈一下、縮小不見 */
-  #burst(id, [x, z], at) {
+  #burst(id, [x, z], at, turn) {
     const T = this.#T;
     const ghost = new T.Mesh(this.#geometry(id), this.#material);
     ghost.position.set(x, 0, z);
+    ghost.rotation.y = turn;
     ghost.castShadow = true;
     this.#effects.add(ghost);
-    const dx = this.#centre(id[1]);
+    const dx = this.#centre(id[1]), cos = Math.cos(turn), sin = Math.sin(turn);
     const pts = voxelPoints(PIECES_3D[id[1]], PALETTES[id[0]], SHARDS);
     const parts = pts.map(([px, py, pz, rgb]) => {
-      const p = [x + (px + dx) * VOXEL, py * VOXEL, z + pz * VOXEL];
+      const lx = (px + dx) * VOXEL, lz = pz * VOXEL;
+      const p = [x + lx * cos + lz * sin, py * VOXEL, z - lx * sin + lz * cos];
       const out = [p[0] - x, p[2] - z];
       const len = Math.hypot(...out) || 1;
       const speed = 1.2 + Math.random() * 1.8;
@@ -395,12 +423,12 @@ class Board3D {
     this.#bursts.push({ at, ghost, shards, parts, size });
   }
 
-  /** 把棋子換成拆開的部位，開始（或重畫之後接著）做動作 */
-  #startAct(sq, act, mesh) {
+  /** 把棋子換成拆開的部位，記在 act 裡（act.id 要先有） */
+  #split(act, mesh) {
     const T = this.#T, type = act.id[1], dx = this.#centre(type);
     const body = new T.Group();
     act.parts = Object.entries(ACT_PARTS[type]).map(([name, { layers, pivot: [px, py] }]) => {
-      const geometry = [false, true].map(shut => this.#geometry(act.id, shut, layers));
+      const geometry = [false, true].map(shut => this.#geometry(act.id, { shut, only: layers }));
       const part = new T.Mesh(geometry[0], mesh.material);
       part.castShadow = part.receiveShadow = true;
       const joint = new T.Group();          // 轉動的中心在 pivot
@@ -415,14 +443,63 @@ class Board3D {
     act.mesh = mesh;
     mesh.add(body);
     mesh.layers.set(HIDDEN_LAYER);
+  }
+
+  /** 開始（或重畫之後接著）做動作 */
+  #startAct(sq, act, mesh) {
+    this.#split(act, mesh);
     this.#acts.set(sq, act);
     this.#poseAct(act, performance.now());
+  }
+
+  /** 開始（或重畫之後接著）被拿著的動畫 */
+  #hold(held, mesh) {
+    const now = performance.now(), { x, z } = mesh.position;
+    held.t0 ??= now;
+    held.last ??= now;
+    held.at ??= [x, z];
+    held.tilt ??= [0, 0];
+    held.speed ??= [0, 0];
+    this.#split(held, mesh);
+    this.#held = held;
+    this.#stepHeld(now);
+  }
+
+  /** 拖曳中的棋子：慢慢抬起來、自己掙扎，身體像被拎著後頸一樣跟著手甩；回傳還有沒有在動的 */
+  #stepHeld(now) {
+    const h = this.#held;
+    if (!h) return false;
+    const { mesh, tilt, speed } = h;
+    const [x, z] = this.#dragAt ?? h.at;
+    const dt = Math.min(1 / 30, (now - h.last) / 1000);   // 分頁卡住時不要一次算太多，彈簧會飛掉
+    if (dt > 0) {
+      // 往右移，腳落在左邊（繞 z 軸轉負的）；往玩家這邊移，腳落在後面（繞 x 軸轉正的）
+      const goal = [clamp(((z - h.at[1]) / dt) * SWING, SWING_MAX), clamp((-(x - h.at[0]) / dt) * SWING, SWING_MAX)];
+      for (const i of [0, 1]) {
+        speed[i] += ((goal[i] - tilt[i]) * SWING_SPRING - speed[i] * SWING_DAMP) * dt;
+        tilt[i] = clamp(tilt[i] + speed[i] * dt, SWING_MAX);
+      }
+      h.at = [x, z];
+      h.last = now;
+    }
+    mesh.rotation.x = tilt[0];
+    mesh.rotation.z = tilt[1];
+    // 轉動的中心在脖子（GRIP 那麼高），不是腳底
+    const up = new this.#T.Vector3(0, GRIP, 0).applyEuler(mesh.rotation);
+    const lift = PICKED + (LIFT - PICKED) * ease(Math.min(1, (now - h.t0) / LIFT_MS));
+    mesh.position.set(x - up.x, lift + GRIP - up.y, z - up.z);
+    this.#applyPose(h, heldPose(h.id[1], (now - h.t0) / 1000));
+    return true;
   }
 
   #poseAct(act, now) {
     const type = act.id[1];
     const t = Math.min(1, Math.max(0, (now - act.t0) / ACT_MS[type]));
-    const pose = actPose(type, t);
+    this.#applyPose(act, actPose(type, t));
+    return t;
+  }
+
+  #applyPose(act, pose) {
     const put = (o, p, x, y) => {
       o.position.set(x + p.x * VOXEL, y + p.y * VOXEL, p.z * VOXEL);
       o.rotation.set(p.rx, p.ry, p.rz);
@@ -433,7 +510,6 @@ class Board3D {
       put(joint, pose.parts[name], ...at);
       part.geometry = geometry[Number(pose.shut)];
     }
-    return t;
   }
 
   /** 動作往前走一格，時間到就撒碎片、做完換回本尊；回傳還有沒有在動的 */
@@ -451,12 +527,14 @@ class Board3D {
   }
 
   #sprinkle({ id, mesh }, { from: [x, y], n, colors }, now) {
-    const { x: mx, y: my, z: mz } = mesh.position, dx = this.#centre(id[1]);
+    const dx = this.#centre(id[1]);
+    mesh.updateMatrixWorld();
+    const p = mesh.localToWorld(new this.#T.Vector3((x + dx) * VOXEL, y * VOXEL, 2 * VOXEL)).toArray();
     const parts = Array.from({ length: n }, (_, i) => {
       const a = Math.random() * Math.PI * 2, speed = 0.4 + Math.random() * 0.8;
       return {
         rgb: hexToRgb(PALETTES[id[0]][colors[i % colors.length]]),
-        p: [mx + (x + dx) * VOXEL, my + y * VOXEL, mz + 2 * VOXEL],
+        p,
         v: [Math.cos(a) * speed, 1.5 + Math.random() * 1.5, Math.sin(a) * speed],
         spin: Math.random() * 10,
       };
@@ -497,17 +575,17 @@ class Board3D {
     return this.#bursts.length > 0;
   }
 
-  /** 隨機挑一隻沒在動的貓眨一下眼：換成閉眼的模型，過一下換回來 */
+  /** 隨機挑一隻沒在動、看得到臉的貓眨一下眼：換成閉眼的模型，過一下換回來 */
   #scheduleBlink() {
     const [lo, hi] = BLINK_EVERY;
     this.#blinkTimer = setTimeout(() => {
-      const idle = this.#meshes.filter(m => !this.#hops.has(m.userData.sq) && !this.#acts.has(m.userData.sq) && m.position.y === 0);
+      const idle = this.#meshes.filter(m => !this.#hops.has(m.userData.sq) && !this.#acts.has(m.userData.sq) && m.position.y === 0 && m.rotation.y === 0);
       if (!document.hidden && !reducedMotion() && idle.length) {
         const mesh = idle[Math.floor(Math.random() * idle.length)];
         const p = this.#cells.find(c => c.sq === mesh.userData.sq)?.piece;
         if (p) {
           const open = mesh.geometry;
-          mesh.geometry = this.#geometry(p.color + p.type, true);
+          mesh.geometry = this.#geometry(p.color + p.type, { shut: true });
           this.#request();
           this.#blinkTimer = setTimeout(() => {
             mesh.geometry = open;   // 這段時間重畫過的話，這隻已經不在畫面上了，換回來也沒差
@@ -648,8 +726,9 @@ class Board3D {
       this.#frame = 0;
       const now = performance.now();
       const hopping = this.#stepHops(now);
+      const holding = this.#stepHeld(now);
       const acting = this.#stepActs(now);   // 先做動作再算碎片：這一格剛撒的才畫得到
-      const moving = this.#stepBursts(now) || hopping || acting;
+      const moving = this.#stepBursts(now) || hopping || acting || holding;
       this.#renderer.render(this.#scene, this.#camera);
       if (moving) this.#request();
     });
