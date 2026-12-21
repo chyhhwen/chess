@@ -8,6 +8,8 @@ import { parseRoomCode, isTimeControl } from './protocol.js';
 
 const PREFIX = 'p2pchess:';
 const TAB_KEY = `${PREFIX}tab`;
+/** 棋盤用 2D 還是 3D（每個瀏覽器記一次，不跟著棋局） */
+const VIEW_KEY = `${PREFIX}view`;
 const GAME_KEY = /^p2pchess:([A-Z0-9]{6}):(host|guest)$/;
 /** 存檔格式的版本：改到讀不懂舊存檔時加 1，舊的直接丟掉（只是多了欄位、舊存檔還能用就不用加） */
 const VERSION = 1;
@@ -115,5 +117,22 @@ export function clearTab() {
     store('sessionStorage')?.removeItem(TAB_KEY);
   } catch {
     // 刪不了就算了
+  }
+}
+
+/** 棋盤要用 '2d' 還是 '3d'；沒存過、讀不到都是 '2d' */
+export function getView() {
+  try {
+    return store('localStorage')?.getItem(VIEW_KEY) === '3d' ? '3d' : '2d';
+  } catch {
+    return '2d';
+  }
+}
+
+export function setView(view) {
+  try {
+    store('localStorage')?.setItem(VIEW_KEY, view === '3d' ? '3d' : '2d');
+  } catch {
+    // 存不了：下次打開還是 2D
   }
 }

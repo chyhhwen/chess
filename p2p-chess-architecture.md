@@ -315,7 +315,9 @@
 │   ├── session.js      # 一場連線對局的協定邏輯：HELLO、GAME_START、事件收送、提和、悔棋、再來一局、聊天、ROOM_FULL、LEAVE、重連與 SYNC、宣告勝利、棋鐘什麼時候跑
 │   ├── protocol.js     # 協定版本、房間碼、訊息定義與欄位驗證（純函式）
 │   ├── game.js         # chess.js 包裝：事件紀錄、合併、仲裁、和棋判定、超時判定、PGN（純函式）
-│   ├── board.js        # 棋盤繪製、拖放／點擊走子、升變選單
+│   ├── board.js        # 棋盤繪製、拖放／點擊走子、升變選單；setView 掛上 3D 棋盤時只換掉看得到的部分
+│   ├── board3d.js      # 3D 棋盤（three.js，切到 3D 才下載）：畫棋盤和方塊貓、點到哪一格；操作照舊由 board.js 管
+│   ├── voxel.js        # 像素貓長出厚度變成方塊模型（離輪廓越遠越厚、前後對稱），只算頂點、不碰 three.js
 │   ├── sprite.js       # 長方形資料轉 SVG：4 鄰描邊、依光源自動上亮暗色；棋子置中，表情照固定畫框
 │   ├── clock.js        # 棋鐘：時制選項、雙方剩下的時間、顯示格式（純計算，不碰 DOM）
 │   ├── ai.js           # 跟電腦下（主執行緒）：開 worker、載入模型、交出 FEN 和 repeats、收回走法（不碰 DOM、不碰棋局）
@@ -333,6 +335,8 @@
 │   ├── chess.js.LICENSE  # BSD-2-Clause
 │   ├── peerjs.min.js   # 1.5.5 的 UMD 版，原封不動（index.html 用 <script defer> 載入）
 │   ├── peerjs.LICENSE  # MIT
+│   ├── three.min.js    # three.js r187 用 esbuild 壓成一個 ESM 檔（檔頭寫了怎麼產生），只有 3D 棋盤用
+│   ├── three.LICENSE   # MIT
 │   ├── onnxruntime-web/  # 1.31.1 的 ort.wasm.min.mjs、ort-wasm-simd-threaded.mjs／.wasm，原封不動
 │   └── onnxruntime-web.LICENSE  # MIT
 ├── ai/
@@ -341,7 +345,7 @@
 │   ├── serve.mjs       # 本機開發用的靜態伺服器（只聽 127.0.0.1）
 │   ├── pieces.html     # 棋子、表情預覽頁
 │   └── ai-bench.html   # 電腦的速度：下載進度、載入時間、一次評估幾毫秒、自己下 10 步
-└── tests/              # node --test：game.js、clock.js、protocol.js、session.js、storage.js、ai-encode.js、ai-engine.js、棋子和表情資料
+└── tests/              # node --test：game.js、clock.js、protocol.js、session.js、storage.js、ai-encode.js、ai-engine.js、voxel.js、棋子和表情資料
     └── fixtures/
         ├── encoding.jsonl  # chess-zero 匯出的編碼對照表（30 盤、4,980 個局面，2.0 MB）；Rust 的規則或編碼改了要重新產生
         └── onnx-net_XXXX.json  # 三個模型各一份：chess-zero 的 PyTorch 對 200 個局面算的合法走法 logit 和價值；換模型要一起重新產生

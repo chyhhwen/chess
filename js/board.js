@@ -1,5 +1,7 @@
 // 棋盤：畫格子和棋子，處理點擊、拖曳、鍵盤走子和升變選單。
 // 這裡不懂規則：哪些格子能走由 targets(格子) 告訴它，走完呼叫 onMove(uci)。
+// 3D 棋盤（board3d.js）用 setView 掛上來：格子照樣畫（透明的，用來接滑鼠、鍵盤和報讀），
+// 看得到的棋盤、棋子、拖曳中的棋子改由 3D 畫，點到哪一格也由 3D 判斷。
 const FILES = 'abcdefgh';
 export const PIECE_NAMES = { k: '國王', q: '皇后', r: '城堡', b: '主教', n: '騎士', p: '士兵' };
 export const SIDE_NAMES = { w: '白方', b: '黑方' };
@@ -18,6 +20,7 @@ export class Board {
   #hover = null;
   #cursor = 'e2';
   #promo = null;
+  #view = null;
 
   /**
    * @param {HTMLElement} wrap 放棋盤的容器
@@ -55,6 +58,17 @@ export class Board {
     this.#render();
   }
 
+  /**
+   * 掛上 3D 棋盤（null 換回 2D）。view 要有：
+   * squareAt(x, y)：螢幕座標在哪一格；draw({ position, cells })：照每一格的狀態畫；drag(格子或 null, x, y)：拖曳中的棋子
+   */
+  setView(view) {
+    this.#cancelDrag();
+    this.#view = view;
+    this.#wrap.classList.toggle('is3d', !!view);
+    this.#render();
+  }
+
   /* ─── 座標 ─── */
 
   #square(row, col) {
@@ -72,6 +86,7 @@ export class Board {
   }
 
   #squareAt(x, y) {
+    if (this.#view) return this.#view.squareAt(x, y);
     const r = this.#grid.getBoundingClientRect();
     const col = Math.floor(((x - r.left) / r.width) * 8);
     const row = Math.floor(((y - r.top) / r.height) * 8);
@@ -98,6 +113,7 @@ export class Board {
     const { lastMove, check } = this.#state;
     const dragging = this.#drag?.active ? this.#drag.from : null;
     let html = '';
+    const cells = [];
     for (let row = 0; row < 8; row++) {
       for (let col = 0; col < 8; col++) {
         const sq = this.#square(row, col);
@@ -112,6 +128,7 @@ export class Board {
         if (sq === this.#hover) cls.push('hover');
         if (sq === this.#cursor) cls.push('cursor');
         if (sq === dragging) cls.push('ghost');
+        cells.push({ sq, row, col, piece: p, cls });
         let label = '';
         if (col === 0) label += `<span class="coord rank">${rank}</span>`;
         if (row === 7) label += `<span class="coord file">${sq[0]}</span>`;
@@ -120,6 +137,7 @@ export class Board {
     }
     this.#grid.innerHTML = html;
     this.#grid.classList.toggle('dragging', !!dragging);
+    this.#view?.draw({ position: this.#state.position, orientation: this.#state.orientation, cells });
   }
 
   /* ─── 選取、走子 ─── */
@@ -178,17 +196,25 @@ export class Board {
     if (!d.active) {
       if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < DRAG_START) return;
       d.active = true;
-      const p = this.#piece(d.from);
-      const size = this.#grid.getBoundingClientRect().width / 8;
-      this.#float = document.createElement('div');
-      this.#float.className = 'drag-piece';
-      this.#float.style.width = this.#float.style.height = `${size}px`;
-      this.#float.innerHTML = this.#use(p.color + p.type);
-      document.body.append(this.#float);
-      this.#render();
+      if (this.#view) {
+        this.#render();
+      } else {
+        const p = this.#piece(d.from);
+        const size = this.#grid.getBoundingClientRect().width / 8;
+        this.#float = document.createElement('div');
+        this.#float.className = 'drag-piece';
+        this.#float.style.width = this.#float.style.height = `${size}px`;
+        this.#float.innerHTML = this.#use(p.color + p.type);
+        document.body.append(this.#float);
+        this.#render();
+      }
     }
-    const size = this.#float.offsetWidth;
-    this.#float.style.transform = `translate(${e.clientX - size / 2}px, ${e.clientY - size / 2}px)`;
+    if (this.#view) {
+      this.#view.drag(d.from, e.clientX, e.clientY);
+    } else {
+      const size = this.#float.offsetWidth;
+      this.#float.style.transform = `translate(${e.clientX - size / 2}px, ${e.clientY - size / 2}px)`;
+    }
     const over = this.#squareAt(e.clientX, e.clientY);
     const hover = over && this.#targets.has(over) ? over : null;
     if (hover !== this.#hover) {
@@ -215,6 +241,7 @@ export class Board {
     this.#hover = null;
     this.#float?.remove();
     this.#float = null;
+    this.#view?.drag(null);
   }
 
   #cancelDrag() {

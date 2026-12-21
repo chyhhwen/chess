@@ -16,8 +16,9 @@ import { ChatView } from './chat.js';
 import { newRoomCode, parseRoomCode, hostPeerId } from './protocol.js';
 import { Session, GRACE_MS, ABANDON_MS } from './session.js';
 import { hostRoom, joinRoom, keepTrying } from './net.js';
-import { saveGame, loadGame, removeGame, listGames, getTab, setTab, clearTab, AUTO_RESUME_MS } from './storage.js';
+import { saveGame, loadGame, removeGame, listGames, getTab, setTab, clearTab, AUTO_RESUME_MS, getView, setView as saveView } from './storage.js';
 import { Ai, LEVELS } from './ai.js';
+import { createBoard3D } from './board3d.js';
 
 /** 加入者重連時，每次嘗試最多等多久（第 8 節） */
 const REJOIN_TIMEOUT = 10000;
@@ -114,6 +115,8 @@ let abandonTimer = null;    // 斷線滿 2 分鐘時重畫，顯示「宣告勝�
 let wakeLock = null;        // 螢幕喚醒鎖（WakeLockSentinel）
 let wakeBusy = false;       // 正在申請
 let wakeDenied = false;     // 瀏覽器不給：回到前景之前不再申請
+let view3d = null;          // 3D 棋盤（board3d.js）；用 2D 時是 null
+let view3dLoading = false;  // 正在下載 three.js、建立 3D 棋盤
 
 document.body.insertAdjacentHTML('afterbegin', symbolSheet(PIECES, PALETTES, { prefix: 'cat' }));
 document.body.insertAdjacentHTML('afterbegin', iconSheet(EMOTES, EMOTE_PALETTES, { prefix: 'emote', box: EMOTE_BOX }));
@@ -264,11 +267,46 @@ $('#flip').addEventListener('click', () => {
   chat.clearBubbles();   // 泡泡跟著名牌走，翻過來就不對了
   render();
 });
+$('#view').addEventListener('click', () => useView(view3d ? '2d' : '3d'));
 $('#new').addEventListener('click', () => {
   if (localGame.v > 0 && !localGame.over && !confirm('放棄這一盤，開新局？')) return;
   newLocalGame(localGame.timeControl);
   render();
 });
+
+/* ─── 2D／3D 棋盤 ─── */
+
+/** 換成 2D 或 3D 棋盤，記在這個瀏覽器。3D 第一次要下載 three.js；不支援 WebGL 就留在 2D */
+async function useView(view) {
+  if (view3dLoading) return;
+  if (view === '3d' && !view3d) {
+    view3dLoading = true;
+    renderViewButton();
+    try {
+      view3d = await createBoard3D($('#board'));
+      board.setView(view3d);
+    } catch (err) {
+      console.error(err);
+      view = '2d';
+      alert('3D 棋盤開不起來（可能是網路斷了，或這個瀏覽器不支援 WebGL），先用 2D 棋盤。');
+    }
+    view3dLoading = false;
+  } else if (view === '2d' && view3d) {
+    board.setView(null);
+    view3d.dispose();
+    view3d = null;
+  }
+  saveView(view);
+  renderViewButton();
+}
+
+function renderViewButton() {
+  const btn = $('#view');
+  btn.disabled = view3dLoading;
+  btn.textContent = view3dLoading ? '3D 載入中…' : view3d ? '2D 棋盤' : '3D 棋盤';
+}
+
+if (getView() === '3d') useView('3d');
 
 /* ─── 匯出 PGN ─── */
 

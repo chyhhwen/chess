@@ -1,6 +1,6 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { saveGame, loadGame, removeGame, listGames, getTab, setTab, clearTab, EXPIRE_MS } from '../js/storage.js';
+import { saveGame, loadGame, removeGame, listGames, getTab, setTab, clearTab, getView, setView, EXPIRE_MS } from '../js/storage.js';
 
 /** 跟瀏覽器的 Storage 一樣的介面，存在 Map 裡 */
 class FakeStorage {
@@ -82,6 +82,18 @@ test('分頁記號：存在 sessionStorage，格式不對就當作沒有', () =>
   assert.equal(getTab(), null);
 });
 
+test('2D／3D 棋盤：沒存過是 2D，看不懂的值也當 2D，列存檔時不會被刪', () => {
+  assert.equal(getView(), '2d');
+  setView('3d');
+  assert.equal(getView(), '3d');
+  assert.equal(listGames().length, 0);
+  assert.equal(localStorage.getItem('p2pchess:view'), '3d', '列存檔不會刪掉它');
+  setView('4d');
+  assert.equal(getView(), '2d');
+  localStorage.setItem('p2pchess:view', 'xyz');
+  assert.equal(getView(), '2d');
+});
+
 test('存不了（空間滿了、被停用、沒有 storage）也不會丟錯', () => {
   const full = new FakeStorage();
   full.setItem = () => { throw new Error('QuotaExceededError'); };
@@ -96,6 +108,8 @@ test('存不了（空間滿了、被停用、沒有 storage）也不會丟錯', 
   setTab('K7M2QX', 'guest');
   assert.equal(getTab(), null);
   clearTab();
+  setView('3d');
+  assert.equal(getView(), '2d');
   setGlobal('localStorage', undefined);
   assert.equal(saveGame(save()), false);
   assert.deepEqual(listGames(), []);
