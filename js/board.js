@@ -60,7 +60,8 @@ export class Board {
 
   /**
    * 掛上 3D 棋盤（null 換回 2D）。view 要有：
-   * squareAt(x, y)：螢幕座標在哪一格；draw({ position, cells })：照每一格的狀態畫；drag(格子或 null, x, y)：拖曳中的棋子
+   * squareAt(x, y)：螢幕座標在哪一格；draw({ position, cells })：照每一格的狀態畫；drag(格子或 null, x, y)：拖曳中的棋子；
+   * act(格子)：點到這顆棋子（不是走子、不是拖曳），讓牠做個動作
    */
   setView(view) {
     this.#cancelDrag();
@@ -171,6 +172,7 @@ export class Board {
     else if (this.#canPick(sq)) this.#select(sq);
     else this.#clear();
     this.#render();
+    if (this.#piece(sq)) this.#view?.act(sq);
   }
 
   /* ─── 滑鼠、觸控 ─── */
@@ -229,7 +231,9 @@ export class Board {
     this.#endDrag();
     if (!d.active) {
       if (d.reselect) this.#clear();   // 再點一次同一顆就取消選取
-      return this.#render();
+      this.#render();
+      this.#view?.act(d.from);
+      return;
     }
     const sq = this.#squareAt(e.clientX, e.clientY);
     if (sq && sq !== d.from && this.#targets.has(sq)) return this.#tryMove(d.from, sq);

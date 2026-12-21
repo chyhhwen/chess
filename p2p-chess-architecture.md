@@ -317,6 +317,7 @@
 │   ├── game.js         # chess.js 包裝：事件紀錄、合併、仲裁、和棋判定、超時判定、PGN（純函式）
 │   ├── board.js        # 棋盤繪製、拖放／點擊走子、升變選單；setView 掛上 3D 棋盤時只換掉看得到的部分
 │   ├── board3d.js      # 3D 棋盤（three.js，切到 3D 才下載）：畫棋盤和方塊貓、點到哪一格、走子跳躍／吃子碎裂／眨眼動畫；操作照舊由 board.js 管
+│   ├── act3d.js        # 點 3D 棋子時每種貓的動作（預告片那段），只算姿勢、不碰 three.js
 │   ├── voxel.js        # 像素貓長出厚度變成方塊模型（離輪廓越遠越厚、前後對稱）、閉眼的版本、碎片的點，只算頂點、不碰 three.js
 │   ├── sprite.js       # 長方形資料轉 SVG：4 鄰描邊、依光源自動上亮暗色；棋子置中，表情照固定畫框
 │   ├── clock.js        # 棋鐘：時制選項、雙方剩下的時間、顯示格式（純計算，不碰 DOM）
@@ -345,7 +346,7 @@
 │   ├── serve.mjs       # 本機開發用的靜態伺服器（只聽 127.0.0.1）
 │   ├── pieces.html     # 棋子、表情預覽頁
 │   └── ai-bench.html   # 電腦的速度：下載進度、載入時間、一次評估幾毫秒、自己下 10 步
-└── tests/              # node --test：game.js、clock.js、protocol.js、session.js、storage.js、ai-encode.js、ai-engine.js、voxel.js、棋子和表情資料
+└── tests/              # node --test：game.js、clock.js、protocol.js、session.js、storage.js、ai-encode.js、ai-engine.js、voxel.js、act3d.js、棋子和表情資料
     └── fixtures/
         ├── encoding.jsonl  # chess-zero 匯出的編碼對照表（30 盤、4,980 個局面，2.0 MB）；Rust 的規則或編碼改了要重新產生
         └── onnx-net_XXXX.json  # 三個模型各一份：chess-zero 的 PyTorch 對 200 個局面算的合法走法 logit 和價值；換模型要一起重新產生
