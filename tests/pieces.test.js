@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PIECES, PALETTES } from '../pieces/cats.js';
+import { PIECES, PIECES_3D, PALETTES } from '../pieces/cats.js';
 import { EMOTES, EMOTE_PALETTES, EMOTE_BOX } from '../pieces/emotes.js';
 import { EMOTES as EMOTE_IDS } from '../js/protocol.js';
 import { rasterize, pixelBounds, paths, iconSheet } from '../js/sprite.js';
@@ -50,7 +50,7 @@ test('棋子用到的顏色，兩方的調色盤都有', () => {
 });
 
 test('每一層本體都連成一塊：四肢要接回身體，不然看起來像斷手', () => {
-  for (const [k, layers] of Object.entries(PIECES)) {
+  for (const [k, layers] of [...Object.entries(PIECES), ...Object.entries(PIECES_3D)]) {
     layers.forEach(([parts], i) => {
       const n = groups(cellsOf(parts)).length;
       assert.equal(n, 1, `${k} 第 ${i + 1} 層分成 ${n} 塊`);

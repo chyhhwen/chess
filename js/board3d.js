@@ -3,16 +3,16 @@
 // 由 board.setView(這個物件) 掛上去，board.js 每次重畫時呼叫 draw()。
 // 2D 的格子還在（透明、疊在畫布上面），滑鼠、觸控、鍵盤、報讀照舊；它說是哪一格時用 squareAt() 問這裡。
 //
-// 相機固定在下方那一方的後面，跟 2D 一樣：翻轉棋盤只是把棋子換位置，貓永遠面向右邊。
+// 相機固定在下方那一方的後面，跟 2D 一樣：翻轉棋盤只是把棋子換位置，貓永遠面向玩家（主教側身抓柱子）。
 // 不是一直重畫：盤面、拖曳、大小變了才畫一張（requestAnimationFrame），手機比較省電。
 // 動畫（參考預告片）：走子時貓跳到新的格子（拖曳放下的從手指放開的地方落下去），落地壓扁一下再彈回來；
 // 被吃掉的貓等對方落地時碎成小方塊飛散；平常每隔幾秒隨機一隻貓眨眼。
 // 只有動畫在跑的時候才一格一格重畫；系統設定「減少動態效果」時都不做。
 // three.js 很大（gzip 約 190 KB），切到 3D 才用 loadThree() 下載。
-import { PIECES, PALETTES } from '../pieces/cats.js';
+import { PIECES_3D, PALETTES } from '../pieces/cats.js';
 import { voxelMesh, closedEyes, voxelPoints } from './voxel.js';
 
-/** 一個像素多大（一格是 1）：最寬的主教、騎士 26 個像素，比一格寬一點點（貓尾巴、貓抓柱會伸出去一點） */
+/** 一個像素多大（一格是 1）：最寬的主教 26 個像素，比一格寬一點點（貓尾巴、貓抓柱會伸出去一點） */
 const VOXEL = 1 / 24;
 /** 拖曳中的棋子抬多高、選起來的棋子抬多高 */
 const LIFT = 0.35;
@@ -257,7 +257,7 @@ class Board3D {
     let g = this.#geometries.get(cacheKey);
     if (g) return g;
     const T = this.#T;
-    const m = voxelMesh(shut ? closedEyes(PIECES[id[1]]) : PIECES[id[1]], PALETTES[id[0]]);
+    const m = voxelMesh(shut ? closedEyes(PIECES_3D[id[1]]) : PIECES_3D[id[1]], PALETTES[id[0]]);
     g = new T.BufferGeometry();
     g.setAttribute('position', new T.BufferAttribute(m.positions, 3));
     g.setAttribute('normal', new T.BufferAttribute(m.normals, 3));
@@ -344,9 +344,9 @@ class Board3D {
     ghost.position.set(x, 0, z);
     ghost.castShadow = true;
     this.#effects.add(ghost);
-    const m = voxelMesh(PIECES[id[1]], PALETTES[id[0]]);
+    const m = voxelMesh(PIECES_3D[id[1]], PALETTES[id[0]]);
     const dx = -Math.round((m.bounds.minX + m.bounds.maxX) / 2);
-    const pts = voxelPoints(PIECES[id[1]], PALETTES[id[0]], SHARDS);
+    const pts = voxelPoints(PIECES_3D[id[1]], PALETTES[id[0]], SHARDS);
     const size = VOXEL * 2.2;
     const shards = new T.InstancedMesh(new T.BoxGeometry(size, size, size), new T.MeshStandardMaterial({ roughness: 0.8 }), pts.length);
     shards.castShadow = true;
