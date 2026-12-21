@@ -1,7 +1,7 @@
 // 3D 棋盤的方塊貓（js/voxel.js）：形狀跟 2D 一樣、前後對稱、每一面朝外，手機畫得動
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { voxelize, voxelMesh, insideDistance, hexToRgb, MAX_HALF } from '../js/voxel.js';
+import { voxelize, voxelMesh, insideDistance, hexToRgb, closedEyes, voxelPoints, MAX_HALF } from '../js/voxel.js';
 import { PIECES, PALETTES } from '../pieces/cats.js';
 
 const unkey = k => k.split(',').map(Number);
@@ -62,3 +62,23 @@ for (const [k, layers] of Object.entries(PIECES)) {
     });
   }
 }
+
+test('閉眼的版本：形狀一樣，眼睛的顏色不見了', () => {
+  for (const layers of Object.values(PIECES)) {
+    const open = voxelize(layers), shut = voxelize(closedEyes(layers));
+    assert.deepEqual([...shut.keys()].sort(), [...open.keys()].sort());
+    assert.ok(![...shut.values()].some(c => c === 'G' || c === 'E'));
+    assert.ok([...open.values()].some(c => c === 'G'), '張眼的版本有眼睛');
+  }
+});
+
+test('碎片：數量不超過上限，每一塊都在棋子的範圍裡', () => {
+  for (const layers of Object.values(PIECES)) {
+    const m = voxelMesh(layers, PALETTES.b);
+    const pts = voxelPoints(layers, PALETTES.b, 60);
+    assert.ok(pts.length > 20 && pts.length <= 60, `${pts.length} 塊`);
+    for (const [x, y, z] of pts) {
+      assert.ok(x > m.bounds.minX && x < m.bounds.maxX && y > m.bounds.minY && y < m.bounds.maxY && z > m.bounds.minZ && z < m.bounds.maxZ);
+    }
+  }
+});
