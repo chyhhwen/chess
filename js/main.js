@@ -268,6 +268,7 @@ $('#flip').addEventListener('click', () => {
   render();
 });
 $('#view').addEventListener('click', () => useView(view3d ? '2d' : '3d'));
+$('#reset-view').addEventListener('click', () => view3d?.resetView());
 $('#new').addEventListener('click', () => {
   if (localGame.v > 0 && !localGame.over && !confirm('放棄這一盤，開新局？')) return;
   newLocalGame(localGame.timeControl);
@@ -304,6 +305,7 @@ function renderViewButton() {
   const btn = $('#view');
   btn.disabled = view3dLoading;
   btn.textContent = view3dLoading ? '3D 載入中…' : view3d ? '2D 棋盤' : '3D 棋盤';
+  $('#reset-view').hidden = !view3d;
 }
 
 if (getView() === '3d') useView('3d');

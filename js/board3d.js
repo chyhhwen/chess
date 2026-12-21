@@ -3,7 +3,8 @@
 // 由 board.setView(這個物件) 掛上去，board.js 每次重畫時呼叫 draw()。
 // 2D 的格子還在（透明、疊在畫布上面），滑鼠、觸控、鍵盤、報讀照舊；它說是哪一格時用 squareAt() 問這裡。
 //
-// 相機固定在下方那一方的後面，跟 2D 一樣：翻轉棋盤只是把棋子換位置，
+// 相機一開始在下方那一方的後面，跟 2D 一樣；可以轉、平移、縮放（turn、pan、zoom，resetView 歸位），怎麼拖由 board.js 判斷。
+// 翻轉棋盤只是把棋子換位置，相機不動，
 // 下方那一方（我方）的貓面向對手、背對玩家，上方的面向玩家（對方的主教側身抓柱子）。
 // 不是一直重畫：盤面、拖曳、大小變了才畫一張（requestAnimationFrame），手機比較省電。
 // 動畫（參考預告片）：走子時貓跳到新的格子（拖曳放下的從手指放開的地方落下去），落地壓扁一下再彈回來；
@@ -29,8 +30,14 @@ const SWING_SPRING = 90;
 const SWING_DAMP = 7;
 /** 棋盤貼圖的大小（像素） */
 const TEX = 1024;
-/** 相機從水平往上幾度 */
+/** 相機一開始從水平往上幾度、可以轉到幾度（不到 90：正上方時 lookAt 分不出哪邊是上） */
 const ELEVATION = 42;
+const ELEVATION_RANGE = [15, 89];
+/** 可以縮放幾倍；平移最多離棋盤中心幾格；拖過整個棋盤的寬度轉幾度 */
+const ZOOM_RANGE = [0.6, 2.5];
+const PAN_MAX = 4;
+const TURN_DEGREES = 180;
+const FOV = 32;
 const RIM = '#6f5fae';
 /** 跳一格要多久（毫秒），每多一格加多少；跳多高 */
 const HOP_MS = 220;
@@ -54,6 +61,7 @@ const HIDDEN_LAYER = 1;
 
 const reducedMotion = () => !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 const clamp = (v, max) => Math.max(-max, Math.min(max, v));
+const within = (v, [lo, hi]) => Math.max(lo, Math.min(hi, v));
 /** 棋子轉幾度：對方的面向玩家；我方（在下方的）背對玩家。主教的造型是側身，斜斜轉過去，才看得到背也看得到貓抓柱；騎士也斜一點，往前伸的前腳才不會被身體擋住 */
 const AWAY = { b: Math.PI * 0.3, n: Math.PI * 0.76 };
 const facing = (id, orientation) => (id[0] !== orientation ? 0 : AWAY[id[1]] ?? Math.PI);
@@ -81,6 +89,8 @@ class Board3D {
   #renderer;
   #scene;
   #camera;
+  #look = { yaw: 0, pitch: ELEVATION, zoom: 1, pan: [0, 0] };   // 玩家轉的視角（度、倍、格）
+  #distance = 20;         // 相機離看的點多遠
   #raycaster;
   #floor;                 // y = 0 的平面，算滑鼠指到棋盤哪裡
   #ctx;                   // 棋盤貼圖的 2D canvas
@@ -123,7 +133,7 @@ class Board3D {
     const scene = new T.Scene();
     this.#scene = scene;
 
-    this.#camera = new T.PerspectiveCamera(32, 1, 0.1, 100);
+    this.#camera = new T.PerspectiveCamera(FOV, 1, 0.1, 100);
     this.#raycaster = new T.Raycaster();
     this.#raycaster.layers.enable(HIDDEN_LAYER);
     this.#floor = new T.Plane(new T.Vector3(0, 1, 0), 0);
@@ -255,6 +265,43 @@ class Board3D {
     this.#request();
   }
 
+  /** 視角跟著手指轉：往右拖棋盤就往右轉，往下拖就更從上面看 */
+  turn(dx, dy) {
+    const perPx = TURN_DEGREES / (this.#wrap.clientWidth || 1);
+    const look = this.#look, front = this.#inFront();
+    look.yaw = (look.yaw - dx * perPx) % 360;
+    look.pitch = within(look.pitch + dy * perPx, ELEVATION_RANGE);
+    this.#fit();
+    if (front !== this.#inFront()) this.draw({ cells: this.#cells, orientation: this.#prev?.orientation });   // 我方主教的臉要不要畫
+    this.#request();
+  }
+
+  /** 棋盤跟著手指平移 */
+  pan(dx, dy) {
+    const { yaw, pitch, pan } = this.#look;
+    const a = (yaw * Math.PI) / 180;
+    const perPx = (2 * this.#distance * Math.tan((FOV * Math.PI) / 360)) / (this.#wrap.clientHeight || 1);
+    const x = dx * perPx;
+    const z = (dy * perPx) / Math.max(0.4, Math.sin((pitch * Math.PI) / 180));   // 斜著看，畫面上的一格比較矮
+    pan[0] = clamp(pan[0] - x * Math.cos(a) - z * Math.sin(a), PAN_MAX);
+    pan[1] = clamp(pan[1] + x * Math.sin(a) - z * Math.cos(a), PAN_MAX);
+    this.#fit();
+    this.#request();
+  }
+
+  zoom(factor) {
+    this.#look.zoom = within(this.#look.zoom * factor, ZOOM_RANGE);
+    this.#fit();
+    this.#request();
+  }
+
+  /** 視角回到一開始的樣子 */
+  resetView() {
+    this.#look = { yaw: 0, pitch: ELEVATION, zoom: 1, pan: [0, 0] };
+    this.#fit();
+    this.draw({ cells: this.#cells, orientation: this.#prev?.orientation });
+  }
+
   dispose() {
     cancelAnimationFrame(this.#frame);
     clearTimeout(this.#blinkTimer);
@@ -274,6 +321,11 @@ class Board3D {
   }
 
   /* ─── 內部 ─── */
+
+  /** 相機是不是轉到對手那一邊了（看得到我方的正面） */
+  #inFront() {
+    return Math.cos((this.#look.yaw * Math.PI) / 180) < 0;
+  }
 
   #place() {
     if (!this.#dragMesh) return;
@@ -298,12 +350,13 @@ class Board3D {
 
   /** 每種棋子的模型做一次就留著：放大、水平置中、腳底在 y = 0，顏色換成線性的。only：只要哪幾層；away：背對玩家（預設看是不是我方） */
   #geometry(id, { shut = false, only = null, away = id[0] === this.#prev?.orientation } = {}) {
-    const cacheKey = `${id}:${away ? 'away' : ''}:${shut ? 'shut' : ''}:${only ?? ''}`;
+    const faceless = away && id[1] === 'b' && !this.#inFront();
+    const cacheKey = `${id}:${away ? 'away' : ''}:${faceless ? 'faceless' : ''}:${shut ? 'shut' : ''}:${only ?? ''}`;
     let g = this.#geometries.get(cacheKey);
     if (g) return g;
     const T = this.#T;
     const all = PIECES_3D[id[1]], layers = only ? only.map(i => all[i]) : all;
-    const seen = away && id[1] === 'b' ? hideFace(layers) : layers;
+    const seen = faceless ? hideFace(layers) : layers;
     const m = voxelMesh(shut ? closedEyes(seen) : seen, PALETTES[id[0]], away);
     g = new T.BufferGeometry();
     g.setAttribute('position', new T.BufferAttribute(m.positions, 3));
@@ -673,21 +726,27 @@ class Board3D {
   }
 
   /**
-   * 擺相機：從下方那一方後面、往上 ELEVATION 度看過去，
-   * 找最近、又剛好看得到整個底座和最遠那排高高的國王的距離，上下置中
+   * 擺相機：照 #look 的方向看過去（一開始是下方那一方後面、往上 ELEVATION 度），
+   * 找最近、又剛好看得到整個底座和最遠那排高高的國王的距離，上下置中，再照玩家的縮放、平移調整
    */
   #fit() {
     const T = this.#T, cam = this.#camera;
-    const a = (ELEVATION * Math.PI) / 180;
+    const { yaw, pitch, zoom, pan } = this.#look;
+    const a = (pitch * Math.PI) / 180;
+    const sx = Math.sin((yaw * Math.PI) / 180), sz = Math.cos((yaw * Math.PI) / 180);
+    const aim = (d, x, z) => {
+      cam.position.set(x + sx * Math.cos(a) * d, Math.sin(a) * d, z + sz * Math.cos(a) * d);
+      cam.lookAt(x, 0, z);
+      cam.updateMatrixWorld();
+    };
+    cam.updateProjectionMatrix();
     const pts = [];
     for (const x of [-4.35, 4.35]) {
       for (const z of [-4.35, 4.35]) pts.push(new T.Vector3(x, 0, z), new T.Vector3(x, -0.41, z));
       pts.push(new T.Vector3(x * 0.9, 1.25, -3.5), new T.Vector3(x * 0.9, 1.25, 3.5));
     }
     const project = (d, tz) => {
-      cam.position.set(0, Math.sin(a) * d, tz + Math.cos(a) * d);
-      cam.lookAt(0, 0, tz);
-      cam.updateMatrixWorld();
+      aim(d, sx * tz, sz * tz);
       let minX = 1, maxX = -1, minY = 1, maxY = -1;
       for (const p of pts) {
         const q = p.clone().project(cam);
@@ -701,7 +760,7 @@ class Board3D {
       return b.minX > -0.97 && b.maxX < 0.97 && b.minY > -0.97 && b.maxY < 0.97;
     };
     const nearest = tz => {
-      let lo = 5, hi = 60;
+      let lo = 10, hi = 60;   // 太近的話角落會跑到相機後面，投影會算錯
       for (let i = 0; i < 30; i++) {
         const mid = (lo + hi) / 2;
         if (fits(mid, tz)) hi = mid;
@@ -716,8 +775,8 @@ class Board3D {
       tz -= ((b.minY + b.maxY) / 2) * 3;
       d = nearest(tz);
     }
-    project(d, tz);
-    cam.updateProjectionMatrix();
+    this.#distance = d / zoom;
+    aim(this.#distance, sx * tz + pan[0], sz * tz + pan[1]);
   }
 
   #request() {

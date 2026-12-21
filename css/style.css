@@ -357,6 +357,7 @@ body {
 }
 .board.is3d .squares { position: relative; z-index: 1; opacity: 0; }
 .board.is3d .squares:not(.dragging), .board.is3d .squares:not(.dragging) .sq { cursor: pointer; }
+.board.is3d .squares.turning, .board.is3d .squares.turning .sq { cursor: grabbing; }
 
 .drag-piece {
   position: fixed;

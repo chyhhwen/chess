@@ -6,6 +6,7 @@ const FILES = 'abcdefgh';
 export const PIECE_NAMES = { k: '國王', q: '皇后', r: '城堡', b: '主教', n: '騎士', p: '士兵' };
 export const SIDE_NAMES = { w: '白方', b: '黑方' };
 const DRAG_START = 4;   // 按下去移動超過幾 px 才算拖曳
+const TURN_START = 8;   // 3D 轉視角要移動多一點才算，手指點一下常會滑幾 px，不能把走子吃掉
 
 export class Board {
   #wrap;
@@ -16,6 +17,7 @@ export class Board {
   #selected = null;
   #targets = new Map();
   #drag = null;
+  #turn = null;           // 3D 轉視角：{ points: Map(pointerId → [x, y]), pan: 是不是平移, active, x, y: 按下去的位置 }
   #float = null;
   #hover = null;
   #cursor = 'e2';
@@ -36,8 +38,13 @@ export class Board {
     this.#grid.addEventListener('pointerdown', e => this.#down(e));
     this.#grid.addEventListener('pointermove', e => this.#moveDrag(e));
     this.#grid.addEventListener('pointerup', e => this.#up(e));
-    this.#grid.addEventListener('pointercancel', () => this.#cancelDrag());
-    this.#grid.addEventListener('lostpointercapture', () => this.#cancelDrag());
+    for (const type of ['pointercancel', 'lostpointercapture']) {
+      this.#grid.addEventListener(type, e => {
+        if (e.pointerId === this.#drag?.id) this.#cancelDrag();
+        if (type === 'pointercancel' || e.target === this.#grid) this.#endTurn(e.pointerId);
+      });
+    }
+    this.#grid.addEventListener('wheel', e => this.#wheel(e), { passive: false });
     this.#grid.addEventListener('keydown', e => this.#key(e));
     this.#grid.addEventListener('contextmenu', e => e.preventDefault());   // 手機長按不要跳選單
   }
@@ -61,10 +68,13 @@ export class Board {
   /**
    * 掛上 3D 棋盤（null 換回 2D）。view 要有：
    * squareAt(x, y)：螢幕座標在哪一格；draw({ position, cells })：照每一格的狀態畫；drag(格子或 null, x, y)：拖曳中的棋子；
-   * act(格子)：點到這顆棋子（不是走子、不是拖曳），讓牠做個動作
+   * act(格子)：點到這顆棋子（不是走子、不是拖曳），讓牠做個動作；
+   * turn(dx, dy)、pan(dx, dy)：視角跟著滑鼠轉、平移幾 px；zoom(倍數)：拉近拉遠
    */
   setView(view) {
     this.#cancelDrag();
+    this.#turn = null;
+    this.#grid.classList.remove('turning');
     this.#view = view;
     this.#wrap.classList.toggle('is3d', !!view);
     this.#render();
@@ -178,8 +188,21 @@ export class Board {
   /* ─── 滑鼠、觸控 ─── */
 
   #down(e) {
-    if (e.button !== 0 || this.#promo || this.#drag) return;
+    if (this.#promo) return;
+    // 3D：第二根手指放下來就是在縮放、平移，拿在手上的棋子放回去
+    if (this.#view && e.pointerType === 'touch' && (this.#drag || this.#turn)) {
+      const d = this.#drag;
+      this.#cancelDrag();
+      if (d) this.#startTurn({ pointerId: d.id, clientX: d.lastX, clientY: d.lastY });
+      this.#turn.active = true;
+      return this.#startTurn(e);
+    }
+    if (this.#drag || this.#turn) return;
+    if (this.#view && e.button === 2) return this.#startTurn(e, true);
+    if (e.button !== 0) return;
     const sq = this.#squareAt(e.clientX, e.clientY);
+    // 3D：從自己能動的棋子以外的地方拖就是轉視角；沒拖就放開才算點一下（見 #up）
+    if (this.#view && !(sq && this.#canPick(sq))) return this.#startTurn(e);
     if (!sq) return;
     this.#cursor = sq;
     if (this.#selected && this.#targets.has(sq)) return this.#tryMove(this.#selected, sq);
@@ -187,14 +210,17 @@ export class Board {
     e.preventDefault();
     const reselect = this.#selected === sq;
     this.#select(sq);
-    this.#drag = { from: sq, id: e.pointerId, x: e.clientX, y: e.clientY, active: false, reselect };
+    this.#drag = { from: sq, id: e.pointerId, x: e.clientX, y: e.clientY, lastX: e.clientX, lastY: e.clientY, active: false, reselect };
     this.#grid.setPointerCapture(e.pointerId);
     this.#render();
   }
 
   #moveDrag(e) {
+    if (this.#turn) return this.#moveTurn(e);
     const d = this.#drag;
     if (!d || e.pointerId !== d.id) return;
+    d.lastX = e.clientX;
+    d.lastY = e.clientY;
     if (!d.active) {
       if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < DRAG_START) return;
       d.active = true;
@@ -226,6 +252,14 @@ export class Board {
   }
 
   #up(e) {
+    if (this.#turn) {
+      const { active, pan, x, y } = this.#turn;
+      if (!this.#endTurn(e.pointerId) || active || pan || this.#promo) return;
+      const sq = this.#squareAt(x, y);
+      if (!sq) return;
+      this.#cursor = sq;
+      return this.#tap(sq);
+    }
     const d = this.#drag;
     if (!d || e.pointerId !== d.id) return;
     this.#endDrag();
@@ -252,6 +286,52 @@ export class Board {
     if (!this.#drag) return;
     this.#endDrag();
     this.#render();
+  }
+
+  /* ─── 3D 視角：拖曳旋轉，右鍵拖曳平移，滾輪縮放；兩指縮放加平移 ─── */
+
+  #startTurn(e, pan = false) {
+    this.#turn ??= { points: new Map(), pan, active: false, x: e.clientX, y: e.clientY };
+    this.#turn.points.set(e.pointerId, [e.clientX, e.clientY]);
+    this.#grid.setPointerCapture(e.pointerId);
+  }
+
+  #moveTurn(e) {
+    const t = this.#turn, was = t.points.get(e.pointerId);
+    if (!was) return;
+    if (!t.active) {
+      if (Math.hypot(e.clientX - t.x, e.clientY - t.y) < TURN_START) return;
+      t.active = true;
+      this.#grid.classList.add('turning');
+    }
+    const now = [e.clientX, e.clientY];
+    const dx = now[0] - was[0], dy = now[1] - was[1];
+    const other = [...t.points].find(([id]) => id !== e.pointerId)?.[1];
+    t.points.set(e.pointerId, now);
+    if (other) {
+      const apart = p => Math.max(20, Math.hypot(p[0] - other[0], p[1] - other[1]));
+      this.#view.zoom(apart(now) / apart(was));
+      this.#view.pan(dx / 2, dy / 2);   // 兩指的中點移動了一半
+    } else if (t.pan) {
+      this.#view.pan(dx, dy);
+    } else {
+      this.#view.turn(dx, dy);
+    }
+  }
+
+  /** 放開一根手指（或滑鼠）；全部放開了回傳 true */
+  #endTurn(id) {
+    if (!this.#turn?.points.delete(id) || this.#turn.points.size) return false;
+    this.#turn = null;
+    this.#grid.classList.remove('turning');
+    return true;
+  }
+
+  #wheel(e) {
+    if (!this.#view || this.#promo) return;
+    e.preventDefault();
+    const px = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1);
+    this.#view.zoom(Math.exp(-Math.max(-200, Math.min(200, px)) * (e.ctrlKey ? 0.01 : 0.0012)));   // 觸控板兩指開合是 ctrl＋很小的 delta
   }
 
   /* ─── 鍵盤 ─── */
