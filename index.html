@@ -15,6 +15,10 @@
   <h1>P2P 西洋棋</h1>
   <span class="mode" id="mode"></span>
   <span class="conn" id="conn" hidden></span>
+  <span class="switches" role="group" aria-label="聲音">
+    <button type="button" class="switch" id="music" aria-pressed="true" title="背景音樂">♪ 音樂</button>
+    <button type="button" class="switch" id="sound" aria-pressed="true" title="走子、吃子、過場的音效">音效</button>
+  </span>
 </header>
 
 <main class="screen" id="lobby" hidden>
@@ -42,6 +46,9 @@
       <fieldset class="seg" id="create-time">
         <legend>時制（分鐘＋每步加秒）</legend>
       </fieldset>
+      <fieldset class="seg" id="create-variant">
+        <legend>玩法</legend>
+      </fieldset>
       <button type="button" class="btn primary" id="create">建立房間</button>
     </section>
     <form class="card" id="join-form" aria-labelledby="join-title" novalidate>
@@ -58,6 +65,9 @@
       <fieldset class="seg" id="local-time">
         <legend>時制（分鐘＋每步加秒）</legend>
       </fieldset>
+      <fieldset class="seg" id="local-variant">
+        <legend>玩法</legend>
+      </fieldset>
       <button type="button" class="btn" id="local">開始</button>
     </section>
     <section class="card" aria-labelledby="ai-title">
@@ -72,6 +82,9 @@
         <label><input type="radio" name="ai-color" value="w"><span>白方</span></label>
         <label><input type="radio" name="ai-color" value="b"><span>黑方</span></label>
       </fieldset>
+      <fieldset class="seg" id="ai-variant">
+        <legend>玩法</legend>
+      </fieldset>
       <button type="button" class="btn" id="vs-ai">開始</button>
     </section>
   </div>
@@ -82,7 +95,7 @@
     <h2 id="waiting-title" tabindex="-1">房間建立好了</h2>
     <p>把邀請連結傳給朋友，對方打開就會自動加入。也可以直接告訴對方房間碼。</p>
     <p class="room-code" id="room-code"></p>
-    <p id="waiting-time"></p>
+    <p id="waiting-rules"></p>
     <div class="link-row">
       <input class="field" id="invite-link" readonly aria-label="邀請連結">
       <button type="button" class="btn primary" id="copy">複製連結</button>
@@ -119,9 +132,9 @@
 
 <main class="layout" id="game" hidden>
   <section class="board-area" aria-label="對局">
-    <div class="player" id="player-top"><svg class="piece" aria-hidden="true"><use></use></svg><span class="name"></span><span class="bubble" hidden></span><span class="clock" role="timer" hidden></span></div>
+    <div class="player" id="player-top"><svg class="piece" aria-hidden="true"><use></use></svg><span class="name"></span><span class="hearts" role="img" hidden></span><span class="bubble" hidden></span><span class="clock" role="timer" hidden></span></div>
     <div id="board"></div>
-    <div class="player" id="player-bottom"><svg class="piece" aria-hidden="true"><use></use></svg><span class="name"></span><span class="bubble" hidden></span><span class="clock" role="timer" hidden></span></div>
+    <div class="player" id="player-bottom"><svg class="piece" aria-hidden="true"><use></use></svg><span class="name"></span><span class="hearts" role="img" hidden></span><span class="bubble" hidden></span><span class="clock" role="timer" hidden></span></div>
   </section>
   <aside class="panel">
     <p class="status" id="status" aria-live="polite"></p>
@@ -149,8 +162,7 @@
       <button type="button" class="btn" id="flip">翻轉棋盤</button>
       <button type="button" class="btn" id="view">3D 棋盤</button>
       <button type="button" class="btn" id="reset-view" title="拖曳空格、背景或對方的棋子可以旋轉；右鍵拖曳平移，滾輪縮放；手機用兩指縮放、平移" hidden>視角歸位</button>
-      <button type="button" class="btn" id="cine" aria-pressed="true" title="3D 棋盤吃子時，鏡頭拉近播一段過場（過場中點一下棋盤或按 Esc 可以跳過）" hidden>吃子過場：開</button>
-      <button type="button" class="btn" id="sound" aria-pressed="true" title="3D 吃子過場的魔法音效" hidden>音效：開</button>
+      <button type="button" class="btn" id="cine" aria-pressed="true" title="3D 棋盤吃子、升變、分出勝負時，鏡頭拉近播一段過場（過場中點一下棋盤或按 Esc 可以跳過）。有計時的棋，吃子和升變改播約 1 秒的短版，不動鏡頭" hidden>過場：開</button>
       <button type="button" class="btn" id="new">新局</button>
       <button type="button" class="btn" id="leave">離開</button>
     </div>

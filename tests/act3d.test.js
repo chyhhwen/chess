@@ -1,7 +1,8 @@
 // 點到棋子時的動作、拿起來的動作（js/act3d.js）：頭尾都是原本的姿勢、部位跟圖層對得上
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ACT_PARTS, ACT_MS, ACT_BITS, ATTACK_MS, actPose, heldPose, attackPose } from '../js/act3d.js';
+import { ACT_PARTS, ACT_MS, ACT_BITS, ATTACK_MS, actPose, castPose, heldPose, hurtPose, attackPose } from '../js/act3d.js';
+import { cinePlan } from '../js/cine3d.js';
 import { PIECES_3D, PALETTES } from '../pieces/cats.js';
 
 for (const [k, layers] of Object.entries(PIECES_3D)) {
@@ -57,3 +58,27 @@ for (const [k, layers] of Object.entries(PIECES_3D)) {
     }
   });
 }
+
+const still = ({ whole, parts }) => [whole, ...Object.values(parts)].every(p =>
+  [p.x, p.y, p.z, p.rx, p.rz, Math.sin(p.ry / 2), p.sx - 1, p.sy - 1].every(v => Math.abs(v) < 1e-6));
+
+test('施法（完整版、短版、對轟）：頭尾是原本的姿勢，一格一格之間不會跳', () => {
+  for (const type of 'pnbrqk') {
+    for (const more of [{}, { brief: true }, { clash: true }]) {
+      const plan = cinePlan({ windup: ATTACK_MS[type], fly: 300, react: 600, hop: 300, ...more }), end = plan.windup + plan.act + plan.push - plan.cast;
+      const name = `${type} ${Object.keys(more)}`;
+      assert.ok(still(castPose(type, plan, plan.windup)) && still(castPose(type, plan, end)), name);
+      let before = null;
+      for (let u = plan.windup; u <= end; u += 5) {
+        const { whole } = castPose(type, plan, u), now = [whole.x, whole.y, whole.z];
+        assert.ok(now.every(Number.isFinite));
+        if (before) assert.ok(Math.hypot(...now.map((v, i) => v - before[i])) < 6, `${name} ${u}`);
+        before = now;
+      }
+    }
+  }
+});
+
+test('痛得縮一下（三滴血少一顆心）：頭尾是原本的姿勢，中間有在動', () => {
+  assert.ok(still(hurtPose('k', 0)) && still(hurtPose('k', 1)) && !still(hurtPose('k', 0.3)));
+});

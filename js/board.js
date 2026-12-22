@@ -2,18 +2,23 @@
 // 這裡不懂規則：哪些格子能走由 targets(格子) 告訴它，走完呼叫 onMove(uci)。
 // 3D 棋盤（board3d.js）用 setView 掛上來：格子照樣畫（透明的，用來接滑鼠、鍵盤和報讀），
 // 看得到的棋盤、棋子、拖曳中的棋子改由 3D 畫，點到哪一格也由 3D 判斷。
+import { readMove } from './cine3d.js';
+
 const FILES = 'abcdefgh';
 export const PIECE_NAMES = { k: '國王', q: '皇后', r: '城堡', b: '主教', n: '騎士', p: '士兵' };
 export const SIDE_NAMES = { w: '白方', b: '黑方' };
 const DRAG_START = 4;   // 按下去移動超過幾 px 才算拖曳
 const TURN_START = 8;   // 3D 轉視角要移動多一點才算，手指點一下常會滑幾 px，不能把走子吃掉
 
+/** 盤面 → Map(格子 → 'wq' 這樣的代號) */
+const idsOf = position => new Map(position.flatMap((row, i) => row.flatMap((p, j) => (p ? [[FILES[j] + (8 - i), p.color + p.type]] : []))));
+
 export class Board {
   #wrap;
   #grid;
   #live;
   #opts;
-  #state = { position: [], orientation: 'w', movable: null, lastMove: null, check: null };
+  #state = { position: [], orientation: 'w', movable: null, lastMove: null, check: null, hearts: null };
   #selected = null;
   #targets = new Map();
   #drag = null;
@@ -26,7 +31,9 @@ export class Board {
 
   /**
    * @param {HTMLElement} wrap 放棋盤的容器
-   * @param {{ targets: (sq: string) => Map<string, string[]>, onMove: (uci: string) => void, prefix?: string }} opts
+   * @param {{ targets: (sq: string) => Map<string, string[]>, onMove: (uci: string) => void, onStep?: (change: object, more: { check: boolean, hurt: boolean }) => void, prefix?: string }} opts
+   *   onStep：2D 棋盤上走了一步（或悔棋），用來播聲音（effects.js 的 stepCues）；change 是 readMove 比出來的，check 是不是將軍，
+   *   hurt 是不是有國王少了一顆心。3D 的時候由 view 自己配合動畫播
    */
   constructor(wrap, opts) {
     this.#wrap = wrap;
@@ -52,9 +59,10 @@ export class Board {
   /**
    * 更新畫面。
    * position：Game.board() 的盤面；orientation：哪一方在下面；movable：可以動哪一方（'w'、'b' 或 null）；
-   * lastMove：{ from, to }；check：被將軍的國王在哪一格
+   * lastMove：{ from, to }；check：被將軍的國王在哪一格；hearts：三滴血雙方剩幾顆心，其他玩法是 null
    */
   update(state) {
+    const before = this.#state;
     this.#state = { ...this.#state, ...state };
     this.#closePromo(false);             // 盤面變了，升變選單裡的走法可能已經不對
     if (this.#drag && !this.#canPick(this.#drag.from)) this.#endDrag();
@@ -63,11 +71,15 @@ export class Board {
       else this.#clear();
     }
     this.#render();
+    if (this.#view || !this.#opts.onStep) return;
+    const { position, check, hearts } = this.#state, change = readMove(idsOf(before.position), idsOf(position));
+    const hurt = !!hearts && ['w', 'b'].some(c => before.hearts?.[c] > hearts[c]);
+    if (!change.jump && (change.moves.length || change.promo)) this.#opts.onStep(change, { check: !!check, hurt });
   }
 
   /**
    * 掛上 3D 棋盤（null 換回 2D）。view 要有：
-   * squareAt(x, y)：螢幕座標在哪一格；draw({ position, cells })：照每一格的狀態畫；drag(格子或 null, x, y)：拖曳中的棋子；
+   * squareAt(x, y)：螢幕座標在哪一格；draw({ position, orientation, hearts, cells })：照每一格的狀態畫；drag(格子或 null, x, y)：拖曳中的棋子；
    * act(格子)：點到這顆棋子（不是走子、不是拖曳），讓牠做個動作；
    * turn(dx, dy)、pan(dx, dy)：視角跟著滑鼠轉、平移幾 px；zoom(倍數)：拉近拉遠
    */
@@ -148,7 +160,7 @@ export class Board {
     }
     this.#grid.innerHTML = html;
     this.#grid.classList.toggle('dragging', !!dragging);
-    this.#view?.draw({ position: this.#state.position, orientation: this.#state.orientation, cells });
+    this.#view?.draw({ position: this.#state.position, orientation: this.#state.orientation, hearts: this.#state.hearts, cells });
   }
 
   /* ─── 選取、走子 ─── */
@@ -188,7 +200,7 @@ export class Board {
   /* ─── 滑鼠、觸控 ─── */
 
   #down(e) {
-    if (this.#view?.skip()) return e.preventDefault();   // 3D 吃子過場中：點一下是跳過
+    if (this.#view?.skip()) return e.preventDefault();   // 3D 過場中：點一下是跳過
     if (this.#promo) return;
     // 3D：第二根手指放下來就是在縮放、平移，拿在手上的棋子放回去
     if (this.#view && e.pointerType === 'touch' && (this.#drag || this.#turn)) {

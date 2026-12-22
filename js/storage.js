@@ -4,15 +4,16 @@
 // localStorage 的 key 是 p2pchess:<房間碼>:<角色>，值是 Session.snapshot() 加上 roomCode、savedAt。
 // 同一個瀏覽器開兩個分頁測試（一個房主、一個加入者）時才不會互相覆蓋。
 // sessionStorage 每個分頁各自獨立、重新整理後還在，用來記「這個分頁是哪一盤」，重新整理後自動接回去。
-import { parseRoomCode, isTimeControl } from './protocol.js';
+import { parseRoomCode, isTimeControl, isVariant } from './protocol.js';
 
 const PREFIX = 'p2pchess:';
 const TAB_KEY = `${PREFIX}tab`;
 /** 棋盤用 2D 還是 3D（每個瀏覽器記一次，不跟著棋局） */
 const VIEW_KEY = `${PREFIX}view`;
-/** 3D 吃子過場要不要播（每個瀏覽器記一次；沒存過是要播） */
+/** 3D 過場（吃子、升變、結局）要不要播（每個瀏覽器記一次；沒存過是要播） */
 const CINE_KEY = `${PREFIX}cine`;
-/** 過場的音效要不要開（每個瀏覽器記一次；沒存過是開） */
+/** 背景音樂、音效要不要開（每個瀏覽器記一次；沒存過是開） */
+const MUSIC_KEY = `${PREFIX}music`;
 const SOUND_KEY = `${PREFIX}sound`;
 const GAME_KEY = /^p2pchess:([A-Z0-9]{6}):(host|guest)$/;
 /** 存檔格式的版本：改到讀不懂舊存檔時加 1，舊的直接丟掉（只是多了欄位、舊存檔還能用就不用加） */
@@ -45,7 +46,7 @@ function parseSave(raw, code, role) {
   }
   const ok = s && typeof s === 'object' && s.version === VERSION && s.roomCode === code && s.role === role
     && Number.isFinite(s.savedAt) && typeof s.gameId === 'string' && typeof s.token === 'string'
-    && (s.myColor === 'w' || s.myColor === 'b') && isTimeControl(s.timeControl ?? null) && Array.isArray(s.events);
+    && (s.myColor === 'w' || s.myColor === 'b') && isTimeControl(s.timeControl ?? null) && isVariant(s.variant ?? 'standard') && Array.isArray(s.events);
   return ok ? s : null;
 }
 
@@ -141,7 +142,7 @@ export function setView(view) {
   }
 }
 
-/** 3D 棋盤吃子時要不要播過場；沒存過、讀不到都是要播 */
+/** 3D 棋盤要不要播過場（吃子、升變、結局）；沒存過、讀不到都是要播 */
 export function getCinematic() {
   try {
     return store('localStorage')?.getItem(CINE_KEY) !== 'off';
@@ -158,7 +159,24 @@ export function setCinematic(on) {
   }
 }
 
-/** 過場要不要有音效；沒存過、讀不到都是要 */
+/** 要不要放背景音樂；沒存過、讀不到都是要 */
+export function getMusic() {
+  try {
+    return store('localStorage')?.getItem(MUSIC_KEY) !== 'off';
+  } catch {
+    return true;
+  }
+}
+
+export function setMusic(on) {
+  try {
+    store('localStorage')?.setItem(MUSIC_KEY, on ? 'on' : 'off');
+  } catch {
+    // 存不了：下次打開還是有音樂
+  }
+}
+
+/** 要不要有音效；沒存過、讀不到都是要 */
 export function getSound() {
   try {
     return store('localStorage')?.getItem(SOUND_KEY) !== 'off';

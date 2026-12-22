@@ -6,42 +6,50 @@
 // 同一盤棋只能在一個分頁開著（Web Locks），不然兩個分頁會互相把對方擠掉。
 //
 // 棋鐘：時間在 clock.js 算，這裡照顯示的數字什麼時候會變排計時器（renderClocks），時間到由 clockTick 判超時。
-import { Game, opposite } from './game.js';
+import { Game, HEARTS, opposite } from './game.js';
 import { Clock, TIME_CONTROLS, LOW_MS, timeControlName, timeControlText, formatClock, untilNextChange } from './clock.js';
 import { Board, SIDE_NAMES } from './board.js';
 import { symbolSheet, standaloneSvg, iconSheet } from './sprite.js';
 import { PIECES, PALETTES } from '../pieces/cats.js';
-import { EMOTES, EMOTE_PALETTES, EMOTE_BOX } from '../pieces/emotes.js';
+import { EMOTES, EMOTE_PALETTES, EMOTE_BOX, HEART, HEART_PALETTE, HEART_BOX } from '../pieces/emotes.js';
 import { ChatView } from './chat.js';
-import { newRoomCode, parseRoomCode, hostPeerId } from './protocol.js';
+import { VARIANTS, newRoomCode, parseRoomCode, hostPeerId } from './protocol.js';
 import { Session, GRACE_MS, ABANDON_MS } from './session.js';
 import { hostRoom, joinRoom, keepTrying } from './net.js';
-import { saveGame, loadGame, removeGame, listGames, getTab, setTab, clearTab, AUTO_RESUME_MS, getView, setView as saveView, getCinematic, setCinematic, getSound, setSound } from './storage.js';
+import { saveGame, loadGame, removeGame, listGames, getTab, setTab, clearTab, AUTO_RESUME_MS, getView, setView as saveView, getCinematic, setCinematic, getMusic, setMusic, getSound, setSound } from './storage.js';
 import { Ai, LEVELS } from './ai.js';
 import { createBoard3D } from './board3d.js';
+import { Sound } from './sound.js';
+import { moodOf } from './music.js';
 
 /** 加入者重連時，每次嘗試最多等多久（第 8 節） */
 const REJOIN_TIMEOUT = 10000;
 /** 棋鐘在跑的時候，隔這麼久把剩下的時間存一次（棋局有變、切到背景、關分頁時另外會存） */
 const CLOCK_SAVE_MS = 5000;
 
-/** 本機對下的結果（用白方、黑方稱呼） */
+/** 玩法（規則在 game.js）：名稱、大廳和等待畫面的說明 */
+const VARIANT_NAMES = { standard: '一般', hearts: '三滴血' };
+const HEARTS_NOTE = '國王有三顆心，被將軍一次少一顆，三顆都沒了就輸。將死照樣算贏。';
+
+/** 本機對下的結果（用白方、黑方稱呼）；g 是那盤棋，三滴血有些結果的理由不一樣 */
 const RESULT_TEXT = {
   checkmate: r => `將死，${SIDE_NAMES[r.winner]}勝`,
+  hearts: r => `${SIDE_NAMES[opposite(r.winner)]}的心都沒了，${SIDE_NAMES[r.winner]}勝`,
   resign: r => `${SIDE_NAMES[opposite(r.winner)]}投降，${SIDE_NAMES[r.winner]}勝`,
   stalemate: () => '逼和，和棋',
-  insufficient: () => '雙方子力都不足以將死，和棋',
+  insufficient: (r, g) => (g.hearts ? '雙方都只剩國王，和棋' : '雙方子力都不足以將死，和棋'),
   fivefold: () => '同一局面出現五次，自動和棋',
   seventyfive: () => '連續 75 回合沒有吃子或動兵，自動和棋',
   threefold: () => '同一局面出現三次，要求和棋成立',
   fifty: () => '連續 50 回合沒有吃子或動兵，要求和棋成立',
   agreement: () => '雙方同意和棋',
   abandon: () => '斷線太久，以和棋結束',
-  timeout: r => (r.winner ? `${SIDE_NAMES[opposite(r.winner)]}時間到，${SIDE_NAMES[r.winner]}勝` : '時間到，但另一方的子力不可能將死，和棋'),
+  timeout: (r, g) => (r.winner ? `${SIDE_NAMES[opposite(r.winner)]}時間到，${SIDE_NAMES[r.winner]}勝` : g.hearts ? '時間到，但另一方只剩國王，和棋' : '時間到，但另一方的子力不可能將死，和棋'),
 };
 /** 線上對局分出勝負時改用「你」「對手」稱呼：[自己贏, 自己輸]；和棋跟本機一樣 */
 const ONLINE_RESULT = {
   checkmate: ['將死對手，你贏了', '你被將死了，對手贏了'],
+  hearts: ['對手的心都沒了，你贏了', '你的心都沒了，對手贏了'],
   resign: ['對手投降，你贏了', '你投降了，對手贏了'],
   abandon: ['對手斷線太久，你宣告勝利', '你斷線太久，對手宣告勝利'],
   timeout: ['對手時間到，你贏了', '你的時間到了，對手贏了'],
@@ -117,9 +125,15 @@ let wakeBusy = false;       // 正在申請
 let wakeDenied = false;     // 瀏覽器不給：回到前景之前不再申請
 let view3d = null;          // 3D 棋盤（board3d.js）；用 2D 時是 null
 let view3dLoading = false;  // 正在下載 three.js、建立 3D 棋盤
+let live = null;            // 正在下的那一局（線上是 gameId，本機是 Game）：看著它下完的才有結束的聲音、結局
+
+const sound = new Sound();
+sound.music = getMusic();
+sound.effects = getSound();
 
 document.body.insertAdjacentHTML('afterbegin', symbolSheet(PIECES, PALETTES, { prefix: 'cat' }));
 document.body.insertAdjacentHTML('afterbegin', iconSheet(EMOTES, EMOTE_PALETTES, { prefix: 'emote', box: EMOTE_BOX }));
+document.body.insertAdjacentHTML('afterbegin', iconSheet({ heart: HEART }, { '': HEART_PALETTE }, { prefix: 'icon', box: HEART_BOX }));
 setFavicon();
 
 const board = new Board($('#board'), {
@@ -129,6 +143,7 @@ const board = new Board($('#board'), {
     else playLocal(g => g.move(uci, localClock ? localClock.left[g.turn] : null));
     render();
   },
+  onStep: (change, more) => { if (currentGame()?.ply) sound.step(change, more); },   // 開新局不是走子
 });
 
 const chat = new ChatView({
@@ -137,6 +152,7 @@ const chat = new ChatView({
   emotes: $('#emotes'),
   onText: text => !!session?.sendChat(text),
   onEmote: emote => session?.sendEmote(emote),
+  onShow: (color, emote) => (view3d ? view3d.emote(color, emote) : sound.play('mood', emote)),
 });
 
 /* ─── 大廳 ─── */
@@ -147,15 +163,28 @@ for (const id of ['create-time', 'local-time']) {
 }
 $('#ai-level').insertAdjacentHTML('beforeend', LEVELS.map(l =>
   `<label><input type="radio" name="ai-level" value="${l.id}"${l.id === 'medium' ? ' checked' : ''}><span>${l.name}</span></label>`).join(''));
-const pickedTime = id => TIME_CONTROLS[$(`input[name="${id}"]:checked`).value];
+const picked = name => $(`input[name="${name}"]:checked`).value;
+const pickedTime = id => TIME_CONTROLS[picked(id)];
+for (const id of ['create-variant', 'local-variant', 'ai-variant']) {
+  const field = $(`#${id}`);
+  field.insertAdjacentHTML('beforeend', VARIANTS.map((v, i) =>
+    `<label><input type="radio" name="${id}" value="${v}"${i === 0 ? ' checked' : ''}><span>${VARIANT_NAMES[v]}</span></label>`).join(''));
+  const note = document.createElement('p');   // 選了三滴血才出現的說明
+  note.className = 'variant-note';
+  note.textContent = HEARTS_NOTE + (id === 'ai-variant' ? '電腦沒學過這個玩法，只會守自己的最後一顆心、搶你的最後一顆。' : '');
+  const toggle = () => { note.hidden = picked(id) !== 'hearts'; };
+  toggle();
+  field.after(note);
+  field.addEventListener('change', toggle);
+}
 
-$('#create').addEventListener('click', () => createRoom($('input[name="color"]:checked').value, pickedTime('create-time')));
-$('#local').addEventListener('click', () => startLocal(pickedTime('local-time')));
+$('#create').addEventListener('click', () => createRoom(picked('color'), pickedTime('create-time'), picked('create-variant')));
+$('#local').addEventListener('click', () => startLocal(pickedTime('local-time'), picked('local-variant')));
 $('#vs-ai').addEventListener('click', () => {
-  const pick = $('input[name="ai-color"]:checked').value;   // 你執的顏色
+  const pick = picked('ai-color');   // 你執的顏色
   const me = pick === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : pick;
-  const level = LEVELS.find(l => l.id === $('input[name="ai-level"]:checked').value);
-  startLocal(null, { color: opposite(me), level });
+  const level = LEVELS.find(l => l.id === picked('ai-level'));
+  startLocal(null, picked('ai-variant'), { color: opposite(me), level });
 });
 $('#join-form').addEventListener('submit', e => {
   e.preventDefault();
@@ -275,15 +304,19 @@ $('#cine').addEventListener('click', () => {
   if (view3d) view3d.cinematic = on;
   renderViewButton();
 });
+$('#music').addEventListener('click', () => {
+  sound.music = !sound.music;
+  setMusic(sound.music);
+  renderSoundButtons();
+});
 $('#sound').addEventListener('click', () => {
-  const on = !getSound();
-  setSound(on);
-  if (view3d) view3d.sound = on;
-  renderViewButton();
+  sound.effects = !sound.effects;
+  setSound(sound.effects);
+  renderSoundButtons();
 });
 $('#new').addEventListener('click', () => {
   if (localGame.v > 0 && !localGame.over && !confirm('放棄這一盤，開新局？')) return;
-  newLocalGame(localGame.timeControl);
+  newLocalGame(localGame.timeControl, localGame.variant);
   render();
 });
 
@@ -296,9 +329,9 @@ async function useView(view) {
     view3dLoading = true;
     renderViewButton();
     try {
-      view3d = await createBoard3D($('#board'));
+      view3d = await createBoard3D($('#board'), sound);
       view3d.cinematic = getCinematic();
-      view3d.sound = getSound();
+      view3d.brief = !!currentGame()?.timeControl;
       board.setView(view3d);
     } catch (err) {
       console.error(err);
@@ -323,12 +356,15 @@ function renderViewButton() {
   const cine = $('#cine'), on = getCinematic();
   cine.hidden = !view3d;
   cine.setAttribute('aria-pressed', String(on));
-  cine.textContent = on ? '吃子過場：開' : '吃子過場：關';
-  const sound = $('#sound'), loud = getSound();
-  sound.hidden = !view3d || !on;   // 音效只有過場才有
-  sound.setAttribute('aria-pressed', String(loud));
-  sound.textContent = loud ? '音效：開' : '音效：關';
+  cine.textContent = on ? '過場：開' : '過場：關';
 }
+
+/** 右上角的音樂、音效開關（每個畫面都有） */
+function renderSoundButtons() {
+  $('#music').setAttribute('aria-pressed', String(sound.music));
+  $('#sound').setAttribute('aria-pressed', String(sound.effects));
+}
+renderSoundButtons();
 
 if (getView() === '3d') useView('3d');
 
@@ -462,18 +498,19 @@ function toLobby() {
   localGame = null;
   localClock = null;
   roomCode = null;
+  sound.mood = 'calm';
   setHash(null);
   show('lobby');
   renderLobby();
 }
 
 /** 本機對下。computer：跟電腦下時 { color: 電腦執哪一方（'w'／'b'）, level: LEVELS 的一項 }，兩個人對下不給 */
-function startLocal(timeControl, computer = null) {
+function startLocal(timeControl, variant, computer = null) {
   newFlow();
   closeOnline();
   mode = 'local';
   if (computer) startAi(computer);
-  newLocalGame(timeControl);
+  newLocalGame(timeControl, variant);
   roomCode = null;
   orientation = computer ? opposite(computer.color) : 'w';
   show('game');
@@ -511,7 +548,7 @@ function aiMove() {
   if (aiTurn?.game === g && aiTurn.v === g.v) return;
   const turn = aiTurn = { game: g, v: g.v };
   const a = ai;
-  a.move(g.fen, g.repeats).then(r => {
+  a.move(g.fen, g.repeats, g.hearts).then(r => {
     if (ai !== a || aiTurn !== turn || localGame !== g || g.v !== turn.v) return;
     aiTurn = null;
     // 可以要求和棋（三次重複、50 回合）而電腦覺得自己比較差：要求和棋
@@ -528,8 +565,8 @@ function undoRequester(g) {
   return aiColor ? opposite(aiColor) : opposite(g.turn);
 }
 
-function newLocalGame(timeControl) {
-  localGame = new Game({ timeControl });
+function newLocalGame(timeControl, variant) {
+  localGame = new Game({ timeControl, variant });
   localClock = timeControl && new Clock(localGame.clocks);
   gameDate = new Date();
 }
@@ -541,16 +578,16 @@ function playLocal(act) {
   localClock?.run(localGame.onClock);
 }
 
-async function createRoom(color, timeControl) {
+async function createRoom(color, timeControl, variant) {
   const signal = newFlow();
   closeOnline();
   mode = 'online';
   roomCode = null;
-  retry = () => createRoom(color, timeControl);
+  retry = () => createRoom(color, timeControl, variant);
   showConnecting('建立房間', '正在連到配對伺服器…');
   for (let i = 0; i < 5; i++) {   // 房間碼撞到別人正在用的就換一個
     const code = newRoomCode();
-    const s = new Session({ role: 'host', peerId: hostPeerId(code), color, timeControl, onChange: changed });
+    const s = new Session({ role: 'host', peerId: hostPeerId(code), color, timeControl, variant, onChange: changed });
     try {
       const room = await hostRoom(code, {
         onLink: link => s.attach(link),
@@ -758,7 +795,7 @@ async function renderLobby() {
     if (held.has(lockName(save.roomCode, save.role))) continue;
     let game;
     try {
-      game = new Game({ events: save.events, timeControl: save.timeControl });
+      game = new Game({ events: save.events, timeControl: save.timeControl, variant: save.variant });
     } catch {
       removeGame(save.roomCode, save.role);
       continue;
@@ -767,7 +804,7 @@ async function renderLobby() {
     const li = document.createElement('li');
     const info = document.createElement('span');
     info.className = 'info';
-    info.textContent = `房間 ${save.roomCode}・你執${SIDE_NAMES[save.myColor]}・第 ${Math.floor(game.ply / 2) + 1} 回合・${timeAgo(save.savedAt)}`;
+    info.textContent = `房間 ${save.roomCode}・你執${SIDE_NAMES[save.myColor]}・第 ${Math.floor(game.ply / 2) + 1} 回合・${game.hearts ? '三滴血・' : ''}${timeAgo(save.savedAt)}`;
     const actions = document.createElement('div');
     actions.className = 'actions';
     for (const [label, act, primary] of [['繼續', 'resume', true], ['放棄', 'discard', false]]) {
@@ -852,7 +889,8 @@ function serverChanged(s, ok) {
 
 function showWaiting() {
   $('#room-code').textContent = `${roomCode.slice(0, 3)} ${roomCode.slice(3)}`;
-  $('#waiting-time').textContent = session.timeControl ? `時制 ${timeControlName(session.timeControl)}：${timeControlText(session.timeControl)}。` : '不計時。';
+  $('#waiting-rules').textContent = (session.timeControl ? `時制 ${timeControlName(session.timeControl)}：${timeControlText(session.timeControl)}。` : '不計時。')
+    + (session.variant === 'hearts' ? `三滴血：${HEARTS_NOTE}` : '');
   $('#invite-link').value = inviteLink(roomCode);
   $('#share').hidden = typeof navigator.share !== 'function';
   $('#copy').textContent = '複製連結';
@@ -903,14 +941,17 @@ function render() {
   const key = [shownGameId, g.v, g.fen, orientation, movable].join('|');
   if (key !== boardKey) {
     boardKey = key;
+    if (view3d) view3d.brief = !!g.timeControl;   // 計時的棋，吃子過場播短版
     board.update({
       position: g.board(),
       orientation,
       movable,
       lastMove: g.lastMove,
       check: g.inCheck ? g.kingSquare() : null,
+      hearts: g.hearts,
     });
   }
+  playEnding(g);
   renderHeader();
   renderPlayers(g);
   renderClocks();
@@ -933,13 +974,28 @@ function render() {
   if (!online && aiColor) aiMove();
 }
 
+/** 開局、分出勝負的聲音；3D 棋盤改成演結局。只有看著它下完的才有，接回一盤下完了的棋不會再來一次 */
+function playEnding(g) {
+  const id = mode === 'online' ? shownGameId : g;
+  if (!g.over) {
+    if (live !== id && g.ply === 0) sound.play('game', 'start');
+    live = id;
+    return;
+  }
+  if (live !== id) return;
+  live = null;
+  const { winner } = g.result, me = mode === 'online' ? session.myColor : aiColor ? opposite(aiColor) : winner;
+  if (!view3d?.finale(g.result)) sound.ending(!winner ? 'draw' : winner === me ? 'win' : 'lose');
+}
+
 /** 那個顏色的棋手名牌裡的對話泡泡 */
 function bubbleFor(color) {
   return $(color === orientation ? '#player-bottom .bubble' : '#player-top .bubble');
 }
 
 function renderHeader() {
-  $('#mode').textContent = mode === 'local' ? (aiColor ? `跟電腦下・${ai.level.name}` : '本機對下') : mode === 'online' && roomCode ? `線上對局・房間 ${roomCode}` : '';
+  const where = mode === 'local' ? (aiColor ? `跟電腦下・${ai.level.name}` : '本機對下') : mode === 'online' && roomCode ? `線上對局・房間 ${roomCode}` : '';
+  $('#mode').textContent = where && currentGame()?.hearts ? `${where}・三滴血` : where;
   const conn = $('#conn');
   const s = screen === 'game' && mode === 'online' ? session : null;
   conn.hidden = !s;
@@ -961,7 +1017,21 @@ function renderPlayers(g) {
     el.querySelector('use').setAttribute('href', `#cat-${color}k`);
     el.querySelector('.name').textContent = `${who}${SIDE_NAMES[color]}`;
     el.classList.toggle('turn', !g.over && g.turn === color);
+    renderHearts(el.querySelector('.hearts'), color, g.hearts?.[color]);
   }
+}
+
+/** 名牌上的血量（三滴血）：left 是 color 剩幾顆，其他玩法是 undefined */
+function renderHearts(el, color, left) {
+  el.hidden = left === undefined;
+  const key = `${color}${left}`, was = el.dataset.key;
+  if (el.hidden || key === was) return;
+  el.dataset.key = key;
+  el.setAttribute('aria-label', `剩 ${left} 顆心`);
+  el.innerHTML = Array.from({ length: HEARTS }, (_, i) => {
+    const cls = i < left ? 'heart' : i === left && was === `${color}${left + 1}` ? 'heart lost fresh' : 'heart lost';
+    return `<svg class="${cls}" aria-hidden="true"><use href="#icon-heart"></use></svg>`;
+  }).join('');
 }
 
 /** 名牌右邊的棋鐘：在跑的那方反白，快沒時間變紅。排好計時器，數字下次會變的時候再更新 */
@@ -979,6 +1049,8 @@ function renderClocks() {
     clock.classList.toggle('running', color === running);
     clock.classList.toggle('low', left[color] < LOW_MS);
   }
+  const g = currentGame();
+  sound.mood = g ? moodOf({ over: g.over, check: g.inCheck, hearts: g.hearts, low: !!running && left[running] < LOW_MS }) : 'calm';
   clearTimeout(clockTimer);
   // 對手的時間在這邊估計到 0 就停住，等對方送超時或棋步
   if (running && (left[running] > 0 || !online || running === session.myColor)) {
@@ -1007,6 +1079,14 @@ function clockNote(g) {
   return tc && !g.over && g.onClock === null ? `${timeControlName(tc)}：${timeControlText(tc)}。雙方各走一步之後開始計時。` : '';
 }
 
+/** 剛開局時的提醒：玩法（加入者這時才知道房主選了什麼）、時制 */
+function openingNote(g) {
+  return (g.hearts && g.ply < 2 && !g.over ? '三滴血：國王被將軍三次就輸。' : '') + clockNote(g);
+}
+
+/** 被將軍時的說明：三滴血說剩幾顆心，一般玩法用 other */
+const checkedText = (g, other) => (g.hearts ? `，剩 ${g.hearts[g.turn]} 顆心` : other);
+
 function renderStatus(g) {
   const online = mode === 'online';
   const [text, note, tone] = online ? onlineStatus(g) : localStatus(g);
@@ -1028,8 +1108,8 @@ function renderStatus(g) {
 function localStatus(g) {
   if (aiColor) return aiStatus(g);
   const r = g.result;
-  if (r) return [RESULT_TEXT[r.reason](r), '', 'over'];
-  return [g.inCheck ? `${SIDE_NAMES[g.turn]}被將軍了` : `輪到${SIDE_NAMES[g.turn]}`, clockNote(g), ''];
+  if (r) return [RESULT_TEXT[r.reason](r, g), '', 'over'];
+  return [g.inCheck ? `${SIDE_NAMES[g.turn]}被將軍了${checkedText(g, '')}` : `輪到${SIDE_NAMES[g.turn]}`, openingNote(g), ''];
 }
 
 /** 跟電腦下：[狀態, 補充說明, 樣式]。分出勝負時用「你」「電腦」稱呼 */
@@ -1037,12 +1117,12 @@ function aiStatus(g) {
   const r = g.result;
   if (r) {
     const [win, lose] = (ONLINE_RESULT[r.reason] ?? ['你贏了', '電腦贏了']).map(t => t.replace('對手', '電腦'));
-    return [!r.winner ? RESULT_TEXT[r.reason](r) : r.winner === aiColor ? lose : win, '', 'over'];
+    return [!r.winner ? RESULT_TEXT[r.reason](r, g) : r.winner === aiColor ? lose : win, '', 'over'];
   }
   // 錯誤訊息是 onnxruntime 的英文，不顯示，印在主控台
   if (ai?.failed) return ['電腦載入失敗', '模型可能沒下載成功。請確認網路連線，重新整理再試一次。', 'bad'];
   if (g.turn === aiColor) return [aiLoaded ? '電腦思考中…' : '電腦載入中…', '', ''];   // 載入的進度在 renderAiLoad
-  return [g.inCheck ? '你被將軍了，輪到你' : '輪到你', '', ''];
+  return [g.inCheck ? `你被將軍了${checkedText(g, '，輪到你')}` : '輪到你', openingNote(g), ''];
 }
 
 /**
@@ -1081,7 +1161,7 @@ function onlineStatus(g) {
   const r = g.result;
   if (r) {
     const [win, lose] = ONLINE_RESULT[r.reason] ?? ['你贏了', '對手贏了'];
-    const text = !r.winner ? RESULT_TEXT[r.reason](r) : r.winner === s.myColor ? win : lose;
+    const text = !r.winner ? RESULT_TEXT[r.reason](r, g) : r.winner === s.myColor ? win : lose;
     const note = s.status === 'left' ? '對手離開了房間。' : s.status === 'disconnected' ? '連線中斷了。' : '';
     return [text, note, 'over'];
   }
@@ -1091,8 +1171,8 @@ function onlineStatus(g) {
     return ['連線中斷', `${why}${g.timeControl ? '棋鐘暫停中。' : ''}對手斷線 ${ABANDON_MS / 60000} 分鐘之後，可以宣告勝利。`, 'bad'];
   }
   if (s.syncing) return ['正在同步棋局…', '', ''];
-  if (g.turn === s.myColor) return [g.inCheck ? '你被將軍了，輪到你' : '輪到你', clockNote(g), ''];
-  return [g.inCheck ? '將軍！等對手走' : '等對手走', clockNote(g), ''];
+  if (g.turn === s.myColor) return [g.inCheck ? `你被將軍了${checkedText(g, '，輪到你')}` : '輪到你', openingNote(g), ''];
+  return [g.inCheck ? `將軍！${g.hearts ? `對手剩 ${g.hearts[g.turn]} 顆心，` : ''}等對手走` : '等對手走', openingNote(g), ''];
 }
 
 /** 提和／和棋、悔棋、投降（對局中），再來一局（線上、結束後） */
@@ -1200,7 +1280,7 @@ function renderMoves(g) {
   for (let i = 0; i < sans.length; i += 2) {
     html += `<li><span class="no">${i / 2 + 1}.</span>${cell(i)}${cell(i + 1)}</li>`;
   }
-  $('#time-control').textContent = g.timeControl ? `時制 ${timeControlName(g.timeControl)}` : '';
+  $('#time-control').textContent = [g.hearts ? '三滴血' : '', g.timeControl ? `時制 ${timeControlName(g.timeControl)}` : ''].filter(Boolean).join('・');
   const list = $('#moves');
   list.innerHTML = html || '<li class="empty">還沒有棋步</li>';
   list.scrollTop = list.scrollHeight;

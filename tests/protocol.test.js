@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  PROTO, MAX_MESSAGE_LENGTH, MAX_CHAT_LENGTH, EVENT_TYPES, newRoomCode, parseRoomCode, hostPeerId, newGameId, newToken,
+  PROTO, VARIANTS, MAX_MESSAGE_LENGTH, MAX_CHAT_LENGTH, EVENT_TYPES, newRoomCode, parseRoomCode, hostPeerId, newGameId, newToken,
   parseMessage, eventToMessage, messageToEvent, cleanEvent, isTimeControl, MAX_EVENTS,
 } from '../js/protocol.js';
 import { TIME_CONTROLS } from '../js/clock.js';
@@ -70,10 +70,16 @@ test('訊息驗證：版本不同的 HELLO 只取版本號，才能提示重新�
 
 test('訊息驗證：時制只留 initial、increment', () => {
   const raw = JSON.stringify({
-    type: 'GAME_START', gameId: '0123456789abcdef', color: 'b', token: 'ab'.repeat(16),
+    type: 'GAME_START', gameId: '0123456789abcdef', color: 'b', token: 'ab'.repeat(16), variant: 'standard',
     timeControl: { initial: 180000, increment: 2000, hack: true },
   });
   assert.deepEqual(parseMessage(raw).timeControl, { initial: 180000, increment: 2000 });
+});
+
+test('訊息驗證：開局要帶認得的玩法', () => {
+  const start = variant => parseMessage(JSON.stringify({ type: 'GAME_START', gameId: '0123456789abcdef', color: 'b', token: 'ab'.repeat(16), timeControl: null, variant }));
+  for (const v of VARIANTS) assert.equal(start(v).variant, v);
+  for (const bad of [undefined, null, 'chess960', 'toString', 3]) assert.equal(start(bad), null, String(bad));
 });
 
 test('訊息驗證：時制要是 null 或合理的毫秒數', () => {

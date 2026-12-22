@@ -6,7 +6,7 @@
 //   ← { type: 'progress', id, loaded, total, done }     下載進度，init 期間會送好幾次（最多每 0.1 秒一次）；
 //                                                       total 不知道是 null；done：下載完了，接著準備（編譯 WASM、載入模型）
 //   ← { type: 'ready', id, ms }                         ms：載入花的時間（含下載）
-//   → { type: 'move', id, fen, repeats, temperature }   repeats：Game 的 repeats；temperature 見 ai-engine.js 的 choose
+//   → { type: 'move', id, fen, repeats, hearts, temperature }   repeats、hearts：Game 的 repeats、hearts；temperature 見 ai-engine.js 的 choose
 //   ← { type: 'move', id, uci, value, prob, reason, ms }
 //   → { type: 'bench', id, n }                          用開局局面評估 n 次（量這台裝置的速度）
 //   ← { type: 'bench', id, ms }                         ms：每次評估平均幾毫秒（不含第一次）
@@ -39,7 +39,7 @@ async function handle(msg) {
     }
 
     case 'move': {
-      const r = await ready().choose(msg.fen, msg.repeats ?? 1, { temperature: msg.temperature ?? 0 });
+      const r = await ready().choose(msg.fen, msg.repeats ?? 1, { temperature: msg.temperature ?? 0, hearts: msg.hearts ?? null });
       return reply(msg, 'move', { ...r, ms: performance.now() - t0 });
     }
 

@@ -10,18 +10,29 @@
 // 動畫（參考預告片）：走子時貓跳到新的格子（拖曳放下的從手指放開的地方落下去），落地壓扁一下再彈回來；
 // 被吃掉的貓等對方落地時碎成小方塊飛散；平常每隔幾秒隨機一隻貓眨眼；
 // 點到棋子時牠會做自己的動作，拖曳時會掙扎、跟著手甩來甩去（act3d.js）。
-// 吃子的時候播過場（cine3d.js，可以用 cinematic 關掉）：雙方轉成面對面，攻擊方留在原地施法，一種棋子一種咒語（spell3d.js），
-// 打中時慢動作＋震一下，被吃的貓照咒語做反應、消失，攻擊方才跳過去，鏡頭滑回原本的視角；
-// 過場中點一下棋盤（或按 Esc）跳過。過場中又來一步（對手、電腦很快就走了），等過場播完才跳。
+// 過場（可以用 cinematic 關掉），一次只演一段（#scene）：
+// - 吃子（cine3d.js、spell3d.js）：雙方轉成面對面，攻擊方留在原地施法，一種棋子一種咒語，打中時慢動作＋震一下，
+//   被吃的貓照咒語做反應、消失，攻擊方才跳過去，鏡頭滑回原本的視角。同一種棋子互吃時先在空中對轟
+// - 升變（morph3d.js）：兵在光柱裡變身。吃子同時升變就接在吃子後面
+// - 結局（finale3d.js）：main.js 在棋局結束時呼叫 finale()。演完的樣子留著，直到盤面變了（開新局）
+// 過場中點一下棋盤（或按 Esc）跳過。過場中又來一步（對手、電腦很快就走了），先排著（#queue），演完才輪到它。
+// 計時的棋（brief）吃子、升變改播約 1 秒的短版：不動鏡頭、不擋點擊，又來一步就直接跳到下一步，不會吃掉棋鐘的時間。
+// 表情（mood3d.js）：emote() 讓一方的貓做動作。三滴血時國王頭上有心，被將軍就碎一顆。
 // 慢動作是讓「動畫時間」（#now）走得比真的時間慢：跳、碎片、施法都照動畫時間跑，所以一起變慢。
 // 只有動畫在跑的時候才一格一格重畫；系統設定「減少動態效果」時都不做。
 // three.js 很大（gzip 約 190 KB），切到 3D 才用 loadThree() 下載。
 import { PIECES_3D, PALETTES } from '../pieces/cats.js';
 import { voxelMesh, closedEyes, hideFace, voxelPoints, hexToRgb } from './voxel.js';
-import { ACT_PARTS, ACT_MS, ACT_BITS, ATTACK_MS, actPose, heldPose, attackPose } from './act3d.js';
-import { cinePlan, cineAt, cineShot, pickView, turnTo, rateAt, CINE_FOV } from './cine3d.js';
-import { SpellSound } from './sound3d.js';
-import { SPELLS, MAX_CUBES, flyMs, spellAt, victimPose } from './spell3d.js';
+import { mix, smooth, span } from './math3d.js';
+import { bag } from './cubes3d.js';
+import { ACT_PARTS, ACT_MS, ACT_BITS, ATTACK_MS, HURT_MS, actPose, castPose, heldPose, hurtPose } from './act3d.js';
+import { cinePlan, cineAt, duelShot, orbit, pickOrbit, pickView, rateAt, readMove, turnTo, CINE_FOV, CINE_IN } from './cine3d.js';
+import { SPELLS, clashAt, flyMs, spellAt, victimPose } from './spell3d.js';
+import { morphAt, morphPlan, morphPose } from './morph3d.js';
+import { CROWN_ON, catPose, crownAt, finaleAt, finaleCues, finaleShot, kingPose, stageFinale } from './finale3d.js';
+import { CRACK_MS, MOOD_MS, heartsAt, moodAt, moodPose } from './mood3d.js';
+import { stepCues } from './effects.js';
+import { HEARTS } from './game.js';
 
 /** 一個像素多大（一格是 1）：最寬的主教 26 個像素，比一格寬一點點（貓尾巴、貓抓柱會伸出去一點） */
 const VOXEL = 1 / 24;
@@ -65,9 +76,18 @@ const SHARD_MS = 1100;
 const GRAVITY = 14;
 /** 做動作的棋子：本尊移到這一層（相機看不到，滑鼠還點得到），畫面上換成拆開的部位 */
 const HIDDEN_LAYER = 1;
-/** 過場時雙方轉成面對面要多久（毫秒）；被吃的貓繞這個高度翻轉（身體中間） */
-const TURN_MS = 300;
+/** 被吃的貓繞這個高度翻轉（身體中間） */
 const WAIST = 0.5;
+/** 特效最多幾個方塊（實心的、半透明的各自算） */
+const CUBES = 1200;
+/** 三滴血的心飄在棋盤上面多高 */
+const HEARTS_Y = 1.52;
+/** 最後一步走完之後，隔多久才開始演結局（毫秒） */
+const FINALE_WAIT = 250;
+/** 升變的鏡頭離多遠、多高、看哪個高度；直走升變時，鏡頭動了多久兵才跳；吃子升變時，落地之後隔多久才變身 */
+const MORPH_SHOT = { far: 3.7, high: 2, aim: 0.95 };
+const MORPH_START = 160;
+const MORPH_PAUSE = 120;
 /** 咒語照在旁邊棋子上的光多強；半透明的方塊多透明 */
 const SPELL_LIGHT = 6;
 const GLASS = 0.32;
@@ -82,9 +102,13 @@ const within = (v, [lo, hi]) => Math.max(lo, Math.min(hi, v));
 /** 棋子轉幾度：對方的面向玩家；我方（在下方的）背對玩家。主教的造型是側身，斜斜轉過去，才看得到背也看得到貓抓柱；騎士也斜一點，往前伸的前腳才不會被身體擋住 */
 const AWAY = { b: Math.PI * 0.3, n: Math.PI * 0.76 };
 const facing = (id, orientation) => (id[0] !== orientation ? 0 : AWAY[id[1]] ?? Math.PI);
-/** 從 start 開始轉，到 now 轉了多少（0 到 1） */
-const turnedAt = (now, start) => ease(within((now - start) / TURN_MS, [0, 1]));
 const ease = t => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2);
+/** 盤面：格子 → 'wq' 這樣的代號 */
+const idsOf = cells => new Map(cells.filter(c => c.piece).map(c => [c.sq, c.piece.color + c.piece.type]));
+const sameIds = (a, b) => a.size === b.size && [...a].every(([sq, id]) => b.get(sq) === id);
+/** 跳一下要多久、跳多高（騎士跳得特別高） */
+const hopMs = dist => Math.min(HOP_MAX_MS, HOP_MS + HOP_MS_PER_SQ * dist);
+const hopHeight = (dist, type) => HOP_HEIGHT + 0.06 * dist + (type === 'n' ? 0.25 : 0);
 
 let threeModule = null;
 export function loadThree() {
@@ -93,10 +117,13 @@ export function loadThree() {
 }
 
 /** 建立 3D 棋盤。瀏覽器不支援 WebGL 時會丟錯 */
-export async function createBoard3D(wrap) {
+export async function createBoard3D(wrap, sound = SILENT) {
   const THREE = await loadThree();
-  return new Board3D(THREE, wrap);
+  return new Board3D(THREE, wrap, sound);
 }
+
+/** 沒給聲音的時候用（測試） */
+const SILENT = { play() {}, step() {}, stop() {}, duck() {} };
 
 /** sRGB → 線性（three.js 的頂點顏色要線性的） */
 const linear = c => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
@@ -106,7 +133,7 @@ class Board3D {
   #wrap;
   #grid;
   #renderer;
-  #scene;
+  #world;                 // three.js 的場景（#scene 是正在演的過場）
   #camera;
   #look = { yaw: 0, pitch: ELEVATION, zoom: 1, pan: [0, 0] };   // 玩家轉的視角（度、倍、格）
   #distance = 20;         // 相機離看的點多遠
@@ -124,27 +151,39 @@ class Board3D {
   #held = null;           // 拖曳中的棋子的動畫：{ sq, id, t0, last, at: 上一格的位置, tilt: [x, z], speed: [x, z], mesh, body, parts }
   #cells = [];
   #frame = 0;
-  #prev = null;           // 上一次 draw 的盤面：{ orientation, ids: Map(格子 → 'wq' 這樣的代號) }，用來看哪顆棋子動了
-  #hops = new Map();      // 跳到哪一格 → { from: [x, y, z], to: [x, z], t0, ms, height }
+  #shown = null;          // 畫面上現在的盤面：{ cells, orientation, hearts, ids: Map(格子 → 'wq' 這樣的代號) }
+  #queue = [];            // 過場演完才輪到的：盤面（跟 #shown 一樣），或結局 { finale: Game.result }
+  #hops = new Map();      // 跳到哪一格 → { from: [x, y, z], to: [x, z], t0, ms, height, path: 跳之前在哪（對轟時飄在空中）, turn: 跳之前轉向對方 }
   #drop = null;           // 剛放開的拖曳：{ from: 格子, at: [x, z], time }
-  #acts = new Map();      // 正在做動作的棋子：格子 → { id, t0, bits: 撒過幾次碎片, mesh, body, parts }
+  #acts = new Map();      // 正在做動作的棋子：格子 → { id, t0, ms, pose: (t) => 姿勢, bits: 還沒撒的碎片, mesh, body, parts }
   #blinkTimer = 0;
   #effects;               // 被吃掉的貓（等對方落地）和碎片
   #bursts = [];           // { at: 何時碎、ghost: 還沒碎前的貓、shards: InstancedMesh、parts: [...] }
   #observer;
   #clock = { real: performance.now(), virt: performance.now() };   // 動畫時間（慢動作時比真的時間走得慢），見 #now
   #cineOn = true;
-  #cines = [];            // 排好的吃子過場：{ type: 攻擊方是哪種棋子, plan, t0: 開始的動畫時間, from, victim: [x, z], ghost: 被吃的貓, victimId, turn: 牠本來轉幾度, face: 再轉多少才面對攻擊方, view: 鏡頭在哪一側, hide: 擋到鏡頭的格子, cues: 還沒播的音效, skipped }
-  #cineCam = false;       // 鏡頭現在是不是被過場拿走了
-  #spell;                 // 魔法：{ solid, glass: InstancedMesh, light: 照亮旁邊的光 }
-  #sound = new SpellSound();
+  #brief = false;         // 計時的棋：吃子、升變播短版
+  /**
+   * 正在演的過場：{ t0: 開始的動畫時間, plan: 時間表（end 結束、skip 跳過時直接到哪裡、slow 慢動作）,
+   * full: 有沒有拿走鏡頭（短版沒有）, cues: 還沒播的音效 [{ at, set, cue, ms }], play(u): 擺好棋子，回傳方塊和光,
+   * film(u): 鏡頭（見 #film）, hide(u): { squares, blend } 變透明的棋子, finish(): 收掉自己做的東西,
+   * stays: 演完的樣子要留著（結局）, settled: 已經演完、留著 }
+   */
+  #scene = null;
+  #veil = null;           // 升變：{ sq, id }，這一格先畫成兵，變身了才換
+  #effect;                // 特效：{ solid, glass: InstancedMesh, light: 照亮旁邊的光 }
+  #moods = new Map();     // 正在做表情的那一方 → { emote, t0 }
+  #cracks = new Map();    // 三滴血：哪一方的心要碎一顆 → { at: 什麼時候, done: 碎了沒 }
+  #sound;                 // sound.js 的 Sound，跟整個網頁共用
+  #later = [];            // 走子的音效，等落地才播：[{ at: 動畫時間, set, cue }]
   #faded = new Map();     // 過場時變透明的棋子：mesh → 本來的材質
   #home = null;           // 玩家的視角：{ eye: [x, y, z], aim: [x, y, z] }（#fit 算的）
   #bars;                  // 過場的上下黑邊
   #onFocus = () => this.#cells.length && this.#paint(this.#cells);
 
-  constructor(T, wrap) {
+  constructor(T, wrap, sound) {
     this.#T = T;
+    this.#sound = sound;
     this.#wrap = wrap;
     this.#grid = wrap.querySelector('.squares');
 
@@ -166,7 +205,7 @@ class Board3D {
     this.#renderer = renderer;
 
     const scene = new T.Scene();
-    this.#scene = scene;
+    this.#world = scene;
 
     this.#camera = new T.PerspectiveCamera(FOV, 1, 0.1, 100);
     this.#raycaster = new T.Raycaster();
@@ -214,21 +253,21 @@ class Board3D {
     this.#effects = new T.Group();
     scene.add(this.#effects);
 
-    // 魔法的方塊自己發光，不受光源影響。光一直都在（平常強度 0）：光的數量變了，材質要重新編譯，會卡一下
+    // 特效的方塊自己發光，不受光源影響。光一直都在（平常強度 0）：光的數量變了，材質要重新編譯，會卡一下
     const cubes = material => {
-      const mesh = new T.InstancedMesh(new T.BoxGeometry(1, 1, 1), material, MAX_CUBES);
+      const mesh = new T.InstancedMesh(new T.BoxGeometry(1, 1, 1), material, CUBES);
       mesh.frustumCulled = false;
       mesh.setColorAt(0, new T.Color(1, 1, 1));
       mesh.count = 0;
       scene.add(mesh);
       return mesh;
     };
-    this.#spell = {
+    this.#effect = {
       solid: cubes(new T.MeshBasicMaterial()),
       glass: cubes(new T.MeshBasicMaterial({ transparent: true, opacity: GLASS, depthWrite: false })),
       light: new T.PointLight(0xffffff, 0, 5, 1.6),
     };
-    scene.add(this.#spell.light);
+    scene.add(this.#effect.light);
 
     this.#grid?.addEventListener('focus', this.#onFocus);
     this.#grid?.addEventListener('blur', this.#onFocus);
@@ -240,10 +279,32 @@ class Board3D {
 
   /* ─── board.js 呼叫的 ─── */
 
-  /** cells：每一格 { sq, row, col, piece, cls }（row 0 是畫面最上面那排，cls 跟 2D 格子的 class 一樣） */
-  draw({ cells, orientation }) {
+  /**
+   * cells：每一格 { sq, row, col, piece, cls }（row 0 是畫面最上面那排，cls 跟 2D 格子的 class 一樣）；
+   * hearts：三滴血雙方剩幾顆心 { w, b }，其他玩法是 null
+   */
+  draw({ cells, orientation, hearts = null }) {
+    const state = { cells, orientation, hearts, ids: idsOf(cells) }, now = this.#now();
+    if (this.#scene && !this.#scene.stays && now >= this.#scene.t0 + this.#scene.plan.end) this.#endScene();   // 分頁在背景時沒有一格一格重畫，過場早就演完了
+    const waiting = this.#queue.findLastIndex(q => q.ids), last = waiting < 0 ? this.#shown : this.#queue[waiting];
+    const same = last?.orientation === orientation && sameIds(last.ids, state.ids);
+    if (same && waiting >= 0) this.#queue[waiting] = state;    // 只是選取、游標變了
+    else if (same || !this.#scene) this.#show(state);
+    else if (this.#scene.settled || document.hidden || last.orientation !== orientation || readMove(last.ids, state.ids).jump) this.#cut(state);
+    else if (this.#scene.full) this.#queue.push(state);
+    else {
+      this.skip();                                             // 短版：不等了，馬上到下一步
+      this.#later = [];
+      this.#show(state);
+    }
+  }
+
+  /** 把盤面畫出來。跟現在的比，走了一步的話開始播動畫 */
+  #show(state) {
+    const { cells, orientation } = state, prev = this.#shown;
+    this.#shown = state;
     this.#cells = cells;
-    this.#findMoves(cells, orientation);
+    this.#animate(prev, state);
     this.#paint(cells);
     this.#group.clear();
     this.#meshes = [];
@@ -254,14 +315,15 @@ class Board3D {
     this.#held = null;
     for (const { sq, row, col, piece, cls } of cells) {
       if (!piece) continue;
-      const id = piece.color + piece.type;
-      const material = cls.includes('check') ? this.#checkMaterial : this.#material;
+      const id = this.#veil?.sq === sq ? this.#veil.id : piece.color + piece.type;
+      const material = cls.includes('check') && !this.#scene?.stays ? this.#checkMaterial : this.#material;   // 演結局時要看得清楚，不發紅
       const mesh = new this.#T.Mesh(this.#geometry(id), material);
       mesh.castShadow = mesh.receiveShadow = true;
-      mesh.userData.sq = sq;
       mesh.rotation.order = 'XZY';   // 先轉向，再照畫面的方向歪（拖曳時甩來甩去用）
-      mesh.rotation.y = facing(id, orientation);
-      mesh.position.set(col - 3.5, cls.includes('selected') ? PICKED : 0, row - 3.5);
+      const turn = facing(id, orientation), y = cls.includes('selected') ? PICKED : 0;
+      mesh.rotation.y = turn;
+      mesh.position.set(col - 3.5, y, row - 3.5);
+      mesh.userData = { sq, id, turn, y, at: [col - 3.5, row - 3.5] };   // 平常站在哪、朝哪
       if (cls.includes('ghost')) {
         this.#dragMesh = mesh;
         this.#place();
@@ -312,11 +374,12 @@ class Board3D {
     const mesh = this.#meshes.find(m => m.userData.sq === sq);
     const piece = this.#cells.find(c => c.sq === sq)?.piece;
     if (!mesh || !piece || reducedMotion() || this.#acts.has(sq) || this.#hops.has(sq)) return;
-    this.#startAct(sq, { id: piece.color + piece.type, t0: this.#now(), bits: 0 }, mesh);
+    const type = piece.type;
+    this.#startAct(sq, { id: piece.color + type, t0: this.#now(), ms: ACT_MS[type], pose: t => actPose(type, t), bits: [...ACT_BITS[type]] }, mesh);
     this.#request();
   }
 
-  /** 吃子要不要播過場；關掉時正在播的直接跳過 */
+  /** 要不要播過場（吃子、升變、結局）；關掉時正在播的直接跳過 */
   get cinematic() {
     return this.#cineOn;
   }
@@ -326,25 +389,42 @@ class Board3D {
     if (!on) this.skip();
   }
 
-  /** 過場要不要有音效 */
-  get sound() {
-    return this.#sound.enabled;
+  /** 計時的棋：吃子、升變播約 1 秒的短版，不動鏡頭 */
+  set brief(on) {
+    this.#brief = !!on;
   }
 
-  set sound(on) {
-    this.#sound.enabled = on;
-  }
-
-  /** 跳過正在播的過場：直接到攻擊方落地（碎片照常飛），鏡頭馬上回來。有跳過才回傳 true（那一下點擊就不算數） */
-  skip() {
-    const now = this.#now();
-    const c = this.#cines.find(x => !x.skipped && x.t0 <= now && now < x.t0 + x.plan.end);
-    if (!c) return false;
-    c.skipped = true;
-    this.#clock.virt = Math.max(now, c.t0 + c.plan.land);
-    this.#sound.stop();
+  /** 棋局結束了：演結局。result 是 Game.result。最後一步的動畫、過場演完才開始。不能演（過場關掉了、分頁在背景…）回傳 false */
+  finale(result) {
+    if (!this.#cineOn || reducedMotion() || document.hidden || !this.#shown || !this.#home) return false;
+    this.#queue.push({ finale: result });
+    if (!this.#scene) this.#next();
     this.#request();
     return true;
+  }
+
+  /** color 那一方送了表情：牠的貓一起做動作。過場中不做（結局演完之後可以） */
+  emote(color, emote) {
+    if (reducedMotion() || document.hidden || (this.#scene && !this.#scene.settled)) return;
+    this.#moods.set(color, { emote, t0: this.#now() });
+    this.#sound.play('mood', emote);
+    this.#request();
+  }
+
+  /**
+   * 跳過正在播的過場：直接到攻擊方落地、變身完（碎片照常飛）、結局演完的樣子，鏡頭馬上回來。
+   * 有跳過、而且那一下點擊不算數才回傳 true；短版沒有擋住棋盤，點擊照樣算走子，回傳 false
+   */
+  skip() {
+    const s = this.#scene, now = this.#now();
+    if (!s || s.settled || now < s.t0) return false;
+    this.#clock.virt = Math.max(now, s.t0 + s.plan.skip);
+    this.#sound.stop();
+    if (s.stays) this.#settle();
+    else this.#endScene();
+    this.#next();
+    this.#request();
+    return s.full;
   }
 
   /** 視角跟著手指轉：往右拖棋盤就往右轉，往下拖就更從上面看 */
@@ -354,7 +434,7 @@ class Board3D {
     look.yaw = (look.yaw - dx * perPx) % 360;
     look.pitch = within(look.pitch + dy * perPx, ELEVATION_RANGE);
     this.#fit();
-    if (front !== this.#inFront()) this.draw({ cells: this.#cells, orientation: this.#prev?.orientation });   // 我方主教的臉要不要畫
+    if (front !== this.#inFront() && this.#shown) this.#show(this.#shown);   // 我方主教的臉要不要畫
     this.#request();
   }
 
@@ -381,18 +461,19 @@ class Board3D {
   resetView() {
     this.#look = { yaw: 0, pitch: ELEVATION, zoom: 1, pan: [0, 0] };
     this.#fit();
-    this.draw({ cells: this.#cells, orientation: this.#prev?.orientation });
+    if (this.#shown) this.#show(this.#shown);
   }
 
   dispose() {
     cancelAnimationFrame(this.#frame);
     clearTimeout(this.#blinkTimer);
     this.#observer.disconnect();
-    this.#sound.dispose();
+    this.#sound.stop();
+    this.#sound.duck(1);
     this.#fade([], 0);
     this.#grid?.removeEventListener('focus', this.#onFocus);
     this.#grid?.removeEventListener('blur', this.#onFocus);
-    this.#scene.traverse(o => {
+    this.#world.traverse(o => {
       if (o.isMesh) {
         o.geometry.dispose();
         o.material.dispose();
@@ -409,54 +490,140 @@ class Board3D {
 
   /** 動畫時間（毫秒）：平常跟 performance.now() 一起走，過場慢動作的時候走得比較慢 */
   #now() {
-    const real = performance.now(), c = this.#clock;
-    const live = this.#cines.find(x => !x.skipped && x.t0 <= c.virt && c.virt < x.t0 + x.plan.end);
-    c.virt += (real - c.real) * (live ? rateAt(live.plan, c.virt - live.t0) : 1);
+    const real = performance.now(), c = this.#clock, s = this.#scene;
+    c.virt += (real - c.real) * (s && !s.settled ? rateAt(s.plan, c.virt - s.t0) : 1);
     c.real = real;
     return c.virt;
   }
 
-  /** 過場排到什麼時候（動畫時間）：新的一步等到這之後才開始跳 */
-  #busyUntil(now) {
-    return Math.max(now, ...this.#cines.map(c => c.t0 + (c.skipped ? c.plan.land : c.plan.end)));
+  /** 播這一刻的音效；過場、表情時間到了就收掉，輪到下一個排著的 */
+  #advance(now) {
+    const done = [...this.#moods].filter(([, { t0 }]) => now - t0 >= MOOD_MS);
+    for (const [color] of done) this.#moods.delete(color);
+    if (done.length) this.#show(this.#shown);   // 回到平常的樣子
+    this.#later = this.#later.filter(({ at, set, cue }) => {
+      if (at > now) return true;
+      if (now - at < LATE_MS) this.#sound.play(set, cue);
+      return false;
+    });
+    const s = this.#scene;
+    if (!s || s.settled) return;
+    const u = now - s.t0;
+    while (s.cues.length && s.cues[0].at <= u) {
+      const { at, set, cue, ms } = s.cues.shift();
+      if (u - at < LATE_MS) this.#sound.play(set, cue, ms);
+    }
+    if (u < s.plan.end) return;
+    if (s.stays) this.#settle();
+    else this.#endScene();
+    this.#next();
   }
 
-  /** 吃子過場的鏡頭、黑邊；回傳還有沒有過場（包括排著還沒開始的） */
-  #stepCine(now) {
-    this.#cines = this.#cines.filter(c => !c.skipped && now < c.t0 + c.plan.end);
-    const c = this.#cines.find(x => x.t0 <= now);
-    if (!c) {
-      if (this.#cineCam) {
-        this.#cineCam = false;
-        this.#setBars(0);
-        this.#drawSpell(null);
-        this.#fade([], 0);
-        this.#fit();
-      }
-      return this.#cines.length > 0;
+  /** 過場這一刻的樣子；回傳 { moving: 還有沒有在動, effect: 這一格的方塊和光 } */
+  #playScene(now) {
+    const s = this.#scene;
+    if (!s) return {};
+    const u = s.settled ? s.plan.end : now - s.t0;
+    if (u < 0) return { moving: true };
+    const effect = s.play(u);
+    if (s.settled) return { effect };
+    if (s.full) {
+      this.#film(s.film(u));
+      const { squares, blend } = s.hide(u);
+      this.#fade(squares, blend);
     }
-    const u = now - c.t0;
-    const { blend, bars, push, shake } = cineAt(c.plan, u);
-    const shot = cineShot(c.from, c.victim, push, c.view);
-    this.#fade(c.hide, blend);
-    while (c.cues.length && c.cues[0].at <= u) {
-      const { at, cue, ms } = c.cues.shift();
-      if (u - at < LATE_MS) this.#sound.play(c.type, cue, ms);
+    return { moving: true, effect };
+  }
+
+  /** 過場演完（或跳過）：棋子、鏡頭回到平常的樣子 */
+  #endScene() {
+    const s = this.#scene;
+    this.#scene = this.#veil = null;
+    s.finish?.();
+    if (s.full) this.#giveBack();
+    this.#show(this.#shown);
+  }
+
+  /** 結局演完：鏡頭還給玩家，棋子留在最後的樣子 */
+  #settle() {
+    this.#scene.settled = true;
+    this.#giveBack();
+  }
+
+  /** 開始一段過場。拿走鏡頭的把音樂壓低：吃子、升變還聽得到一點，結局有自己的音樂 */
+  #begin(scene) {
+    this.#scene = scene;
+    this.#moods.clear();
+    if (scene.full) this.#sound.duck(scene.stays ? 0 : 0.35);
+  }
+
+  /** 鏡頭還給玩家，音樂也回來 */
+  #giveBack() {
+    this.#sound.duck(1);
+    this.#setBars(0);
+    this.#fade([], 0);
+    this.#fit();
+  }
+
+  /** 沒有在演的時候，輪到下一個排著的：盤面（可能又開始一段過場），或結局 */
+  #next() {
+    while (this.#queue.length && !(this.#scene && !this.#scene.settled)) {
+      const { finale, ...state } = this.#queue.shift();
+      if (finale) this.#startFinale(finale);
+      else if (this.#scene) this.#cut(state);
+      else this.#show(state);
     }
-    this.#drawSpell(spellAt(c.type, c.plan, u, c.from, c.victim));
-    this.#poseVictim(c, u, victimPose(c.type, c.plan, u, c.from, c.victim));
-    const home = this.#home, cam = this.#camera, real = performance.now();
-    const mix = (a, b) => a.map((v, i) => v + (b[i] - v) * blend);
-    const eye = mix(home.eye, shot.eye), aim = mix(home.aim, shot.aim);
+  }
+
+  /** 開新局、翻轉棋盤：正在演的、排著的全部不要了，直接換成新的盤面 */
+  #cut(state) {
+    this.#queue = [];
+    this.#acts.clear();
+    this.#hops.clear();
+    this.#moods.clear();
+    this.#cracks.clear();
+    this.#later = [];
+    for (const b of this.#bursts) this.#dropBurst(b);
+    this.#bursts = [];
+    this.#sound.stop();
+    if (this.#scene) this.#endScene();
+    this.#shown = null;   // 不要從舊的盤面跳過去
+    this.#show(state);
+  }
+
+  /** 鏡頭：從玩家的視角（或 lead，上一段過場的鏡頭）往 eye、aim 移 blend 這麼多；bars 是黑邊，shake 震多大 */
+  #film({ eye, aim, blend, bars = blend, shake = 0, lead = null }) {
+    const base = lead ?? this.#home, cam = this.#camera, real = performance.now();
+    const at = mix(base.eye, eye, blend), to = mix(base.aim, aim, blend);
     const wobble = [0.071, 0.093, 0.057].map((f, i) => Math.sin(real * f + i * 1.7) * shake);   // 震動用真的時間：慢動作時也是很快的抖
-    cam.fov = FOV + (CINE_FOV - FOV) * blend;
+    cam.fov = lead ? CINE_FOV : FOV + (CINE_FOV - FOV) * blend;
     cam.updateProjectionMatrix();
-    cam.position.set(eye[0] + wobble[0], eye[1] + wobble[1], eye[2] + wobble[2]);
-    cam.lookAt(aim[0] + wobble[0] * 0.5, aim[1] + wobble[1] * 0.5, aim[2] + wobble[2] * 0.5);
+    cam.position.set(at[0] + wobble[0], at[1] + wobble[1], at[2] + wobble[2]);
+    cam.lookAt(to[0] + wobble[0] * 0.5, to[1] + wobble[1] * 0.5, to[2] + wobble[2] * 0.5);
     cam.updateMatrixWorld();
     this.#setBars(bars);
-    this.#cineCam = true;
-    return true;
+  }
+
+  /** 鏡頭現在在哪個方位（從 +z 往 +x 轉幾弧度）：頭上的符號要正對鏡頭 */
+  #azimuth() {
+    const d = this.#camera.getWorldDirection(new this.#T.Vector3());
+    return Math.atan2(-d.x, -d.z);
+  }
+
+  #meshAt(sq) {
+    return this.#meshes.find(m => m.userData.sq === sq);
+  }
+
+  /**
+   * 整隻棋子的姿勢：x、y、z 從平常站的地方挪幾格，ry 多轉幾弧度，lean 往哪歪（[x, z, 弧度]，以腳底為中心），sx、sy 縮放，
+   * shut 閉眼；faced：不管朝哪都畫臉（鏡頭會繞到前面看時）
+   */
+  #poseMesh(mesh, { x = 0, y = 0, z = 0, ry = 0, lean = [0, 0, 0], sx = 1, sy = 1, shut = false }, faced = true) {
+    const T = this.#T, { id, turn, at, y: own } = mesh.userData;
+    mesh.position.set(at[0] + x, own + y, at[1] + z);
+    mesh.quaternion.setFromAxisAngle(new T.Vector3(lean[1], 0, -lean[0]), lean[2]).multiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(0, 1, 0), turn + ry));
+    mesh.scale.set(sx, sy, sx);
+    mesh.geometry = this.#geometry(id, { shut, away: faced ? false : undefined });
   }
 
   /** 擋到鏡頭的棋子（squares 這幾格）變透明；blend 是變了多少，不在裡面的變回來。重畫過棋子也沒關係，每一格都重新找 */
@@ -478,11 +645,12 @@ class Board3D {
     }
   }
 
-  /** 把 spellAt 算好的方塊、光擺上去；null 是收掉 */
-  #drawSpell(spell) {
-    const T = this.#T, { solid, glass, light } = this.#spell;
-    const o = new T.Object3D(), color = new T.Color();
-    for (const [mesh, list] of [[solid, spell?.cubes ?? []], [glass, spell?.glass ?? []]]) {
+  /** 把這一格要畫的方塊（一份一份的 { cubes, glass, light }，沒有的是 undefined）全部擺上去 */
+  #drawEffects(parts) {
+    const T = this.#T, { solid, glass, light } = this.#effect;
+    const o = new T.Object3D(), color = new T.Color(), all = parts.filter(Boolean);
+    for (const [mesh, key] of [[solid, 'cubes'], [glass, 'glass']]) {
+      const list = all.flatMap(part => part[key]).slice(0, CUBES);
       list.forEach(({ p, s, r, color: hex }, i) => {
         o.position.set(...p);
         o.scale.set(...s);
@@ -494,15 +662,16 @@ class Board3D {
       mesh.count = list.length;
       mesh.instanceMatrix.needsUpdate = mesh.instanceColor.needsUpdate = true;
     }
-    light.intensity = (spell?.light.power ?? 0) * SPELL_LIGHT;
-    if (!spell) return;
-    light.position.set(...spell.light.at);
-    light.color.setHex(spell.light.color);
+    const glow = all.find(part => part.light)?.light;
+    light.intensity = (glow?.power ?? 0) * SPELL_LIGHT;
+    if (!glow) return;
+    light.position.set(...glow.at);
+    light.color.setHex(glow.color);
   }
 
   /** 中了咒語的貓：繞著身體中間翻轉、縮放，染上咒語的光或燒焦 */
   #poseVictim({ type, plan, ghost, victimId, turn, face, victim }, u, { x, y, z, rx, ry, rz, s, glow, dark }) {
-    const turned = turnedAt(u, plan.windup - TURN_MS);
+    const turned = ease(span(u, plan.turn[0], plan.turn[0] + plan.turn[1]));
     ghost.geometry = this.#geometry(victimId, { away: turned ? false : undefined });   // 轉過來就看得到臉了
     ghost.rotation.set(rx, turn + face * turned + ry, rz);
     ghost.scale.setScalar(s);
@@ -544,7 +713,7 @@ class Board3D {
   }
 
   /** 每種棋子的模型做一次就留著：放大、水平置中、腳底在 y = 0，顏色換成線性的。only：只要哪幾層；away：背對玩家（預設看是不是我方） */
-  #geometry(id, { shut = false, only = null, away = id[0] === this.#prev?.orientation } = {}) {
+  #geometry(id, { shut = false, only = null, away = id[0] === this.#shown?.orientation } = {}) {
     const faceless = away && id[1] === 'b' && !this.#inFront();
     const cacheKey = `${id}:${away ? 'away' : ''}:${faceless ? 'faceless' : ''}:${shut ? 'shut' : ''}:${only ?? ''}`;
     let g = this.#geometries.get(cacheKey);
@@ -566,114 +735,274 @@ class Board3D {
   }
 
   /**
-   * 跟上一次的盤面比，找出哪顆棋子從哪格走到哪格（同一種棋子少了一顆、多了一顆就是它走了），排好跳過去的動畫。
-   * 入堡是兩顆、悔棋最多兩顆；比這多（開新局、接回存檔）或翻轉了棋盤就直接換，不跳
+   * 跟上一次的盤面比（readMove），排好跳過去的動畫；吃子、升變開始播過場。
+   * 開新局、接回存檔或翻轉了棋盤就直接換，不跳
    */
-  #findMoves(cells, orientation) {
-    const ids = new Map(cells.filter(c => c.piece).map(c => [c.sq, c.piece.color + c.piece.type]));
-    const at = new Map(cells.map(c => [c.sq, [c.col - 3.5, c.row - 3.5]]));
-    const prev = this.#prev;
-    this.#prev = { orientation, ids };
+  #animate(prev, { cells, orientation, hearts, ids }) {
     const drop = this.#drop && performance.now() - this.#drop.time < 1000 ? this.#drop : null;
     this.#drop = null;
-    if (!prev || prev.orientation !== orientation || reducedMotion()) return;
-    const gone = [...prev.ids].filter(([sq, id]) => ids.get(sq) !== id);
-    const moves = [];
-    for (const [to, id] of ids) {
-      if (prev.ids.get(to) === id) continue;
-      const i = gone.findIndex(([, g]) => g === id);
-      if (i < 0) continue;              // 升變出來的棋子、悔棋拿回來的被吃的子：直接出現
-      moves.push([gone[i][0], to, id]);
-      gone.splice(i, 1);
+    if (!prev || prev.orientation !== orientation) return;
+    const at = new Map(cells.map(c => [c.sq, [c.col - 3.5, c.row - 3.5]]));
+    const change = readMove(prev.ids, ids), { moves, captured, promo, jump } = change, now = this.#now();
+    const check = cells.some(c => c.cls.includes('check')), hurt = !!hearts && ['w', 'b'].some(c => prev.hearts?.[c] > hearts[c]);
+    if (reducedMotion() || document.hidden) {   // 沒有動畫（分頁在背景時也不會重畫）：聲音馬上播
+      if (!jump && (moves.length || promo)) this.#sound.step(change, { check, hurt });
+      if (reducedMotion()) return;
     }
-    const now = this.#now();
     // 拿起來又放回去：從放開的地方落回原來那格（還選著的話停在選取的高度）
-    if (drop && !moves.length && ids.has(drop.from) && ids.get(drop.from) === prev.ids.get(drop.from)) {
+    if (drop && sameIds(prev.ids, ids) && ids.has(drop.from)) {
       const y = cells.find(c => c.sq === drop.from).cls.includes('selected') ? PICKED : 0;
       this.#hops.set(drop.from, { from: [drop.at[0], LIFT, drop.at[1]], to: at.get(drop.from), y, t0: now, ms: DROP_MS, height: 0 });
     }
-    if (!moves.length || moves.length > 2) return;
-    // 過場還在播（或排著）：這一步等播完才開始跳
-    const start = this.#busyUntil(now);
-    const hopMs = dist => Math.min(HOP_MAX_MS, HOP_MS + HOP_MS_PER_SQ * dist);
-    // 剩下沒對上的、而且是對方顏色的，就是被吃掉的（吃過路兵也是）：等走的那顆落地再碎掉
-    const mover = moves[0][2][0];
-    const captured = gone.filter(([, id]) => id[0] !== mover);
-    if (captured.length === 1 && moves.length === 1 && this.#cineOn && this.#home && !document.hidden) {
-      return this.#startCine(moves[0], captured[0], at, drop, start, orientation);
-    }
-    for (const [sq, id] of captured) {
-      const to = moves.find(([, t]) => t === sq) ?? moves[0];
-      const [fx, fz] = at.get(to[0]), [tx, tz] = at.get(to[1]);
-      const land = drop?.from === to[0] ? DROP_MS : hopMs(Math.hypot(tx - fx, tz - fz));
-      this.#burst(id, at.get(sq), start + land, facing(id, orientation));
-    }
-    for (const [from, to, id] of moves) {
-      const [fx, fz] = at.get(from), [tx, tz] = at.get(to);
-      if (drop?.from === from) {
-        this.#hops.set(to, { from: [drop.at[0], LIFT, drop.at[1]], to: [tx, tz], t0: start, ms: DROP_MS, height: 0 });
-        continue;
+    if (jump || (!moves.length && !promo)) return;
+    const steps = promo ? [[promo.from, promo.to, promo.pawn]] : moves;
+    const filming = this.#cineOn && this.#home && !document.hidden;
+    let land;   // 走的那隻什麼時候落地
+    let heard = change;   // 落地時要播走子聲音的；過場有自己的音效
+    if (filming && steps.length === 1 && captured.length) {
+      this.#begin(this.#duel(steps[0], captured[0], promo, at, drop, orientation, now));
+      land = now + this.#scene.plan.skip;
+      heard = {};
+    } else {
+      const times = steps.map(step => this.#hop(step, at, drop, promo && filming && !this.#brief ? now + MORPH_START : now));
+      land = Math.max(...times);
+      for (const [sq, id] of captured) this.#burst(id, at.get(sq), land, facing(id, orientation));
+      if (promo) {
+        this.#veil = { sq: promo.to, id: promo.pawn };
+        this.#begin(filming ? { t0: now, ...this.#morph(promo, at.get(promo.to), land - now, orientation) } : this.#swap(promo, at.get(promo.to), now, land));
+        land = now + this.#scene.plan.skip;
+        if (filming) heard = {};
       }
-      const dist = Math.hypot(tx - fx, tz - fz);
-      const knight = id[1] === 'n';
-      this.#hops.set(to, {
-        from: [fx, 0, fz], to: [tx, tz], t0: start,
-        ms: hopMs(dist),
-        height: HOP_HEIGHT + 0.06 * dist + (knight ? 0.25 : 0),   // 騎士跳得特別高
-      });
     }
+    for (const color of ['w', 'b']) if (hearts && prev.hearts?.[color] > hearts[color]) this.#cracks.set(color, { at: land, done: false });
+    if (!document.hidden) this.#later.push(...stepCues(heard, { check: check && !hurt }).map(([set, cue, ms]) => ({ at: land + ms, set, cue })));   // 心碎的聲音見 #stepHearts
+  }
+
+  /** 排好一隻跳過去（拖曳放下的從手指放開的地方落下去）；回傳什麼時候落地 */
+  #hop([from, to, id], at, drop, t0) {
+    const [fx, fz] = at.get(from), [tx, tz] = at.get(to);
+    if (drop?.from === from) {
+      this.#hops.set(to, { from: [drop.at[0], LIFT, drop.at[1]], to: [tx, tz], t0, ms: DROP_MS, height: 0 });
+      return t0 + DROP_MS;
+    }
+    const dist = Math.hypot(tx - fx, tz - fz);
+    this.#hops.set(to, { from: [fx, 0, fz], to: [tx, tz], t0, ms: hopMs(dist), height: hopHeight(dist, id[1]) });
+    return t0 + hopMs(dist);
+  }
+
+  /** 玩家的視角在哪個方位（從 +z 往 +x 轉幾弧度） */
+  #homeAngle() {
+    const { eye, aim } = this.#home;
+    return Math.atan2(eye[0] - aim[0], eye[2] - aim[2]);
   }
 
   /**
-   * 排好一次吃子過場（動畫時間 start 開始）：攻擊方在原地（拖曳放下的就在放開的地方）施法，雙方先轉成面對面，
-   * 被吃的貓中招、消失之後才跳過去；鏡頭、魔法、被吃的貓由 #stepCine 照 cine3d.js 的時間表擺
+   * 吃子過場：攻擊方在原地（拖曳放下的就在放開的地方）施法，雙方先轉成面對面，被吃的貓中招、消失之後才跳過去；
+   * 魔法、被吃的貓、鏡頭照 cine3d.js 的時間表。promo：吃子同時升變，落地之後接著變身
    */
-  #startCine([from, to, id], [victimSq, victimId], at, drop, start, orientation) {
-    const type = id[1];
+  #duel([from, to, id], [victimSq, victimId], promo, at, drop, orientation, t0) {
+    const type = id[1], brief = this.#brief;
     const origin = drop?.from === from ? drop.at : at.get(from), land = at.get(to), victim = at.get(victimSq);
-    const dist = Math.hypot(land[0] - origin[0], land[1] - origin[1]);
-    const aim = [victim[0] - origin[0], victim[1] - origin[1]];
-    const hop = Math.min(HOP_MAX_MS, HOP_MS + HOP_MS_PER_SQ * dist);
-    const plan = cinePlan({ windup: ATTACK_MS[type], fly: flyMs(type, Math.hypot(...aim)), react: SPELLS[type].react, hop });
-    // 施法：draw() 接著做出 to 那格的貓時會接上（#startAct）
-    this.#acts.set(to, { id, t0: start + plan.windup, bits: 0, ms: ATTACK_MS[type], pose: attackPose, away: false });
-    const home = facing(id, orientation);
+    const dist = Math.hypot(land[0] - origin[0], land[1] - origin[1]), aim = Math.hypot(victim[0] - origin[0], victim[1] - origin[1]);
+    const plan = cinePlan({ windup: ATTACK_MS[type], fly: flyMs(type, aim), react: SPELLS[type].react, hop: hopMs(dist), clash: !brief && type === victimId[1], brief });
+    if (promo) plan.back = Infinity;   // 鏡頭先不要飛回去，等變身演完
+    // 施法：#show 接著做出 to 那格的貓時會接上（#startAct）
+    this.#acts.set(to, { id, t0: t0 + plan.windup, ms: plan.act + plan.push - plan.cast, pose: (t, ms) => castPose(type, plan, plan.windup + ms), away: false });
+    const home = facing(id, orientation), turn = facing(victimId, orientation), face = turnTo(victimId[1], turn, victim, origin);
     this.#hops.set(to, {
-      from: [origin[0], 0, origin[1]], to: land, t0: start + plan.hop, ms: hop,
-      height: HOP_HEIGHT + 0.06 * dist + (type === 'n' ? 0.25 : 0),
-      turn: { id, home, by: turnTo(type, home, origin, victim), t0: start + plan.windup - TURN_MS },
+      from: [origin[0], 0, origin[1]], to: land, t0: t0 + plan.hop, ms: plan.land - plan.hop, height: hopHeight(dist, type),
+      path: plan.clash && (now => clashAt(plan, now - t0, origin, victim).a),
+      turn: { id, home, by: turnTo(type, home, origin, victim), t0: t0 + plan.turn[0], ms: plan.turn[1] },
     });
     // 碎片從牠最後的位置飛出來
-    const end = victimPose(type, plan, plan.fall, origin, victim), turn = facing(victimId, orientation);
-    const face = turnTo(victimId[1], turn, victim, origin);
-    const ghost = this.#burst(victimId, victim, start + plan.fall, turn + face, { shift: [end.x, end.y, end.z], size: end.s, ...SPELLS[type].shards });
+    const end = victimPose(type, plan, plan.fall, origin, victim);
+    const ghost = this.#burst(victimId, victim, t0 + plan.fall, turn + face, { shift: [end.x, end.y, end.z], size: end.s, ...SPELLS[type].shards });
     ghost.material = this.#material.clone();   // 要自己發光、變黑，不能跟別隻共用
     ghost.rotation.order = 'XZY';
     ghost.rotation.y = turn;   // 過場開始前還是原本的方向
-    const others = [...this.#prev.ids.keys()].filter(sq => sq !== to).map(sq => ({ sq, at: at.get(sq) }));
-    const cues = [
-      { at: plan.windup, cue: 'charge', ms: plan.cast - plan.windup },
-      { at: plan.cast, cue: 'cast', ms: plan.impact - plan.cast },
-      { at: plan.impact, cue: 'hit' },
-      { at: plan.fall, cue: 'vanish' },
-      { at: plan.land, cue: 'land' },
-    ];
-    this.#cines.push({ type, plan, t0: start, from: origin, victim, ghost, victimId, turn, face, ...pickView(origin, victim, others), cues, skipped: false });
+    const others = this.#others(at, to);
+    const { view, hide } = pickView(origin, victim, others, !!plan.clash);
+    const cast = plan.clash ? [
+      { at: plan.cast, set: type, cue: 'cast', ms: plan.clash[0] - plan.cast }, { at: plan.clash[0], set: 'clash', cue: 'meet' },
+      { at: plan.clash[0], set: 'clash', cue: 'strain', ms: plan.push - plan.clash[0] }, { at: plan.push, set: 'clash', cue: 'push', ms: plan.impact - plan.push },
+    ] : [{ at: plan.cast, set: type, cue: 'cast', ms: plan.impact - plan.cast }];
+    const scene = {
+      t0, plan, full: !brief,
+      cues: [
+        { at: plan.windup, set: type, cue: 'charge', ms: plan.cast - plan.windup }, ...cast,
+        { at: plan.impact, set: type, cue: 'hit' }, { at: plan.fall, set: type, cue: 'vanish' }, { at: plan.land, set: 'game', cue: 'land' },
+      ],
+      play: u => {
+        this.#poseVictim({ type, plan, ghost, victimId, turn, face, victim }, u, victimPose(type, plan, u, origin, victim));
+        return spellAt(type, plan, u, origin, victim);
+      },
+      film: u => ({ ...cineAt(plan, u), ...duelShot(plan, u, origin, victim, view) }),
+      // 對轟時在空中，打中的時候才會被擋到
+      hide: u => ({ squares: brief ? [] : hide, blend: cineAt(plan, u).blend * (plan.clash ? smooth(span(u, plan.push, plan.impact)) : 1) }),
+    };
+    if (!promo) return scene;
+
+    this.#veil = { sq: to, id };
+    const cut = plan.land + MORPH_PAUSE, next = this.#morph(promo, land, 0, orientation, duelShot(plan, plan.end, origin, victim, view));
+    const pick = key => u => (u < cut ? scene[key](u) : next[key](u - cut));
+    return {
+      t0, full: !brief, plan: { ...plan, end: cut + next.plan.end, skip: cut + next.plan.skip },
+      cues: [...scene.cues, ...next.cues.map(c => ({ ...c, at: c.at + cut }))],
+      play: pick('play'), film: pick('film'), hide: pick('hide'), finish: next.finish,
+    };
+  }
+
+  /** sq 以外的棋子站在哪：[{ sq, at: [x, z] }]，挑鏡頭用 */
+  #others(at, sq) {
+    return [...this.#shown.ids.keys()].filter(s => s !== sq).map(s => ({ sq: s, at: at.get(s) }));
+  }
+
+  /** 升變：to 那格的兵飄起來變成 id。hop：兵多久之後落在格子上；lead：接在吃子後面時，上一段的鏡頭 */
+  #morph({ to, id }, place, hop, orientation, lead = null) {
+    const brief = this.#brief, plan = morphPlan({ hop, brief }), turn = facing(id, orientation);
+    const at = new Map(this.#cells.map(c => [c.sq, [c.col - 3.5, c.row - 3.5]]));
+    const view = pickOrbit(place, { face: turn + (id[1] === 'b' ? Math.PI / 2 : 0), home: this.#homeAngle(), others: this.#others(at, to), shot: MORPH_SHOT });
+    const glowing = this.#material.clone();
+    glowing.emissive.setHex(0xfff0b8);
+    const blend = u => (u < plan.back ? smooth(span(u, 0, CINE_IN)) : 1 - smooth(span(u, plan.back, plan.end)));
+    return {
+      plan, full: !brief,
+      cues: [{ at: plan.rise, set: 'morph', cue: 'rise', ms: plan.swap - plan.rise }, { at: plan.swap, set: 'morph', cue: 'swap' }, { at: plan.down, set: 'game', cue: 'land' }],
+      play: u => {
+        const mesh = this.#meshAt(to), pose = morphPose(plan, u);
+        if (mesh && u >= plan.rise) {
+          if (pose.after && this.#veil) {
+            this.#veil = null;
+            Object.assign(mesh.userData, { id, turn });
+          }
+          this.#poseMesh(mesh, { y: pose.y, ry: pose.ry, sx: pose.s, sy: pose.s });
+          glowing.emissiveIntensity = pose.glow * 1.1;
+          mesh.material = glowing;
+        }
+        return morphAt(plan, u, place, SPELLS[id[1]].colors);
+      },
+      film: u => ({
+        ...orbit(place, view.angle + 0.35 * (span(u, 0, plan.end) - 0.5), { ...MORPH_SHOT, high: view.high }),
+        blend: blend(u), bars: lead && u < plan.back ? 1 : blend(u), lead: u < plan.back ? lead : null,
+      }),
+      hide: u => ({ squares: brief ? [] : view.hide, blend: blend(u) }),
+      finish: () => glowing.dispose(),
+    };
+  }
+
+  /** 關掉過場時的升變：兵跳過去，落地的瞬間換成新的棋子 */
+  #swap({ id }, place, now, land) {
+    const plan = { end: land - now, skip: land - now };
+    return { t0: now, plan, full: false, cues: [], play: () => null, finish: () => this.#puff([place[0], 0.4, place[1]], SPELLS[id[1]].colors, 24, now + plan.end) };
+  }
+
+  /** 開始演結局：等最後一隻落地、最後一顆心碎完。過場關掉的話不演 */
+  #startFinale(result) {
+    if (!this.#cineOn) return;
+    if (this.#scene) this.#endScene();
+    if (this.#moods.size) {
+      this.#moods.clear();
+      this.#show(this.#shown);
+    }
+    const cats = this.#meshes.map(m => ({ ...m.userData }));
+    if (cats.filter(c => c.id[1] === 'k').length !== 2) return;
+    const script = stageFinale(result, cats, this.#homeAngle()), { plan, king } = script, now = this.#now();
+    const t0 = FINALE_WAIT + Math.max(now, ...[...this.#hops.values()].map(h => h.t0 + h.ms), ...[...this.#cracks.values()].map(c => c.at + CRACK_MS));
+    if (king) {
+      this.#stopAct(king.sq);
+      this.#meshAt(king.sq).material = this.#material;
+      this.#startAct(king.sq, { id: king.id, t0, ms: Infinity, pose: (t, ms) => kingPose(script, within(ms, [0, plan.end])), away: false }, this.#meshAt(king.sq));
+    }
+    const crown = king && this.#looseCrown(king.id);
+    this.#begin({
+      t0, plan, full: true, stays: true, cues: finaleCues(script.kind).map(c => ({ ...c, set: script.kind })),
+      play: u => {
+        cats.forEach((cat, i) => {
+          const mesh = this.#meshAt(cat.sq);
+          if (mesh) this.#poseMesh(mesh, catPose(script, u, cat, i));
+        });
+        crown?.pose(crownAt(script, u));
+        return finaleAt(script, u, this.#azimuth());
+      },
+      film: u => finaleShot(script, u),
+      hide: u => ({ squares: script.hide, blend: finaleShot(script, u).blend * (plan.wide ? 1 - smooth(span(u, plan.wide, plan.wide + 600)) : 1) }),
+      finish: () => {
+        crown?.remove();
+        if (king) this.#acts.delete(king.sq);
+      },
+    });
+  }
+
+  /** 離開國王頭上的皇冠：pose(crownAt 的結果，null 是還戴在頭上)、remove() */
+  #looseCrown(id) {
+    const T = this.#T, group = new T.Group(), part = new T.Mesh(this.#geometry(id, { only: ACT_PARTS.k.crown.layers }), this.#material);
+    part.position.set(-(0.5 + this.#centre('k')) * VOXEL, -CROWN_ON, 0);   // 繞著皇冠的中心轉
+    part.castShadow = part.receiveShadow = true;
+    group.add(part);
+    this.#effects.add(group);
+    const turn = (x, y, z, a) => new T.Quaternion().setFromAxisAngle(new T.Vector3(x, y, z), a);
+    return {
+      pose: c => {
+        group.visible = !!c;
+        if (!c) return;
+        group.position.set(...c.p);
+        group.quaternion.copy(turn(0, 1, 0, c.heading)).multiply(turn(1, 0, 0, c.tilt)).multiply(turn(0, 1, 0, c.roll));
+      },
+      remove: () => this.#effects.remove(group),
+    };
+  }
+
+  /** 表情：那一方的貓一起做動作，國王頭上冒符號；回傳要畫的方塊，沒有在做是空的 */
+  #stepMoods(now, face) {
+    const effects = [];
+    for (const [color, { emote, t0 }] of this.#moods) {
+      const ms = now - t0;
+      this.#meshes.forEach((mesh, i) => {
+        const { sq, id } = mesh.userData;
+        if (id[0] !== color) return;
+        if (id[1] === 'k') effects.push(moodAt(emote, ms, [mesh.position.x, 1.28, mesh.position.z], face, this.#shown.hearts ? 0.42 : 0));
+        if (this.#hops.has(sq) || this.#acts.has(sq)) return;
+        const { x, y, ry, rz, sx, sy, shut } = moodPose(emote, ms, i), right = [Math.cos(face), -Math.sin(face)];
+        this.#poseMesh(mesh, { x: right[0] * x, z: right[1] * x, y, ry, lean: [-right[0], -right[1], rz], sx, sy, shut }, false);
+      });
+    }
+    return effects;
+  }
+
+  /** 三滴血：國王頭上的心；被將軍的那一步落地時碎一顆，國王痛得縮一下 */
+  #stepHearts(now, face) {
+    const hearts = this.#shown?.hearts, over = this.#scene?.stays && now >= this.#scene.t0;   // 結局開始就收起來
+    if (!hearts || over) return {};
+    const { cubes, glass, add } = bag(CUBES);
+    for (const color of ['w', 'b']) {
+      const king = [...this.#meshes, this.#dragMesh].find(m => m?.userData.id === `${color}k`), crack = this.#cracks.get(color);
+      if (!king) continue;
+      const since = crack ? now - crack.at : -1;
+      if (crack && since >= 0 && !crack.done) {
+        crack.done = true;
+        this.#sound.play('heart', 'crack');
+        const { sq, id } = king.userData;
+        if (king !== this.#dragMesh && !this.#acts.has(sq)) this.#startAct(sq, { id, t0: now, ms: HURT_MS, pose: t => hurtPose('k', t) }, king);
+      }
+      if (since >= CRACK_MS) this.#cracks.delete(color);
+      const { x, y, z } = king.position;
+      heartsAt(add, [x, y + HEARTS_Y, z], hearts[color] + (crack && since < 0 ? 1 : 0), HEARTS, face, since >= 0 ? since : null);
+    }
+    return { moving: this.#cracks.size > 0, effect: { cubes, glass } };
   }
 
   /** 把跳到一半的棋子擺到現在的位置，落地後壓扁一下再彈回來；回傳還有沒有在動的 */
   #stepHops(now) {
     for (const [sq, h] of this.#hops) {
-      const t = Math.min(1, Math.max(0, (now - h.t0) / h.ms));
-      const e = ease(t);
-      const m = h.mesh;
+      const t = span(now, h.t0, h.t0 + h.ms), e = ease(t), m = h.mesh;
+      const from = h.path ? h.path(Math.min(now, h.t0)) : h.from;
       m?.position.set(
-        h.from[0] + (h.to[0] - h.from[0]) * e,
-        h.from[1] * (1 - e) + (h.y ?? 0) * e + h.height * 4 * t * (1 - t),
-        h.from[2] + (h.to[1] - h.from[2]) * e,
+        from[0] + (h.to[0] - from[0]) * e,
+        from[1] * (1 - e) + (h.y ?? 0) * e + h.height * 4 * t * (1 - t),
+        from[2] + (h.to[1] - from[2]) * e,
       );
       if (m && h.turn) {
-        const turned = turnedAt(now, h.turn.t0) * (1 - e);   // 跳過去的時候轉回來
+        const turned = ease(span(now, h.turn.t0, h.turn.t0 + h.turn.ms)) * (1 - e);   // 跳過去的時候轉回來
         m.rotation.y = h.turn.home + h.turn.by * turned;
         m.geometry = this.#geometry(h.turn.id, { away: turned ? false : undefined });
       }
@@ -725,6 +1054,24 @@ class Board3D {
     this.#bursts.push({ at, ghost, shards, parts, size });
   }
 
+  /** 噴一把 colors（0xrrggbb）顏色的小方塊 */
+  #puff(p, colors, n, at) {
+    this.#scatter(Array.from({ length: n }, (_, i) => {
+      const a = Math.random() * Math.PI * 2, speed = 0.6 + Math.random(), c = colors[i % colors.length];
+      return { rgb: [c >> 16, (c >> 8) & 255, c & 255].map(v => v / 255), p, v: [Math.cos(a) * speed, 2 + Math.random() * 1.5, Math.sin(a) * speed], spin: Math.random() * 10 };
+    }), VOXEL * 1.6, at);
+  }
+
+  /** 收掉一把碎片（和牠碎掉之前站著的那隻） */
+  #dropBurst({ ghost, shards }) {
+    if (ghost) this.#effects.remove(ghost);
+    if (ghost && ghost.material !== this.#material) ghost.material.dispose();
+    this.#effects.remove(shards);
+    shards.dispose();
+    shards.geometry.dispose();
+    shards.material.dispose();
+  }
+
   /** 把棋子換成拆開的部位，記在 act 裡（act.id 要先有） */
   #split(act, mesh) {
     const T = this.#T, type = act.id[1], dx = this.#centre(type);
@@ -752,6 +1099,15 @@ class Board3D {
     this.#split(act, mesh);
     this.#acts.set(sq, act);
     this.#poseAct(act, this.#now());
+  }
+
+  /** 動作做完（或不做了）：換回本尊 */
+  #stopAct(sq) {
+    const act = this.#acts.get(sq);
+    if (!act) return;
+    act.mesh?.remove(act.body);
+    act.mesh?.layers.set(0);
+    this.#acts.delete(sq);
   }
 
   /** 開始（或重畫之後接著）被拿著的動畫 */
@@ -795,9 +1151,8 @@ class Board3D {
   }
 
   #poseAct(act, now) {
-    const type = act.id[1];
-    const t = Math.min(1, Math.max(0, (now - act.t0) / (act.ms ?? ACT_MS[type])));
-    this.#applyPose(act, (act.pose ?? actPose)(type, t));   // 過場的施法有自己的 pose、ms
+    const ms = now - act.t0, t = within(ms / act.ms, [0, 1]);
+    this.#applyPose(act, act.pose(t, ms));
     return t;
   }
 
@@ -810,22 +1165,19 @@ class Board3D {
     put(act.body, pose.whole, act.centre, 0);
     for (const { name, joint, part, geometry, at } of act.parts) {
       put(joint, pose.parts[name], ...at);
+      joint.visible = pose.parts[name].sx > 0;   // 皇冠掉了
       part.geometry = geometry[Number(pose.shut)];
     }
   }
 
-  /** 動作往前走一格，時間到就撒碎片、做完換回本尊；回傳還有沒有在動的 */
+  /** 動作往前走一格，時間到就撒碎片、做完換回本尊；回傳還有沒有在動的（結局的國王一直留著，由過場決定） */
   #stepActs(now) {
     for (const [sq, act] of this.#acts) {
       const t = this.#poseAct(act, now);
-      const bits = act.pose ? [] : ACT_BITS[act.id[1]];
-      while (act.bits < bits.length && bits[act.bits].at <= t) this.#sprinkle(act, bits[act.bits++], now);
-      if (t < 1) continue;
-      act.mesh.remove(act.body);
-      act.mesh.layers.set(0);
-      this.#acts.delete(sq);
+      while (act.bits?.length && act.bits[0].at <= t) this.#sprinkle(act, act.bits.shift(), now);
+      if (t >= 1) this.#stopAct(sq);
     }
-    return this.#acts.size > 0;
+    return [...this.#acts.values()].some(act => act.ms !== Infinity);
   }
 
   #sprinkle({ id, mesh }, { from: [x, y], n, colors }, now) {
@@ -854,12 +1206,7 @@ class Board3D {
       b.shards.visible = true;
       const life = (now - b.at) / SHARD_MS;
       if (life >= 1) {
-        if (b.ghost) this.#effects.remove(b.ghost);
-        if (b.ghost && b.ghost.material !== this.#material) b.ghost.material.dispose();
-        this.#effects.remove(b.shards);
-        b.shards.dispose();
-        b.shards.geometry.dispose();
-        b.shards.material.dispose();
+        this.#dropBurst(b);
         return false;
       }
       b.parts.forEach(({ p, v, spin }, i) => {
@@ -883,7 +1230,7 @@ class Board3D {
     const [lo, hi] = BLINK_EVERY;
     this.#blinkTimer = setTimeout(() => {
       const idle = this.#meshes.filter(m => !this.#hops.has(m.userData.sq) && !this.#acts.has(m.userData.sq) && m.position.y === 0 && m.rotation.y === 0);
-      if (!document.hidden && !reducedMotion() && idle.length) {
+      if (!document.hidden && !reducedMotion() && idle.length && !this.#scene && !this.#moods.size) {
         const mesh = idle[Math.floor(Math.random() * idle.length)];
         const p = this.#cells.find(c => c.sq === mesh.userData.sq)?.piece;
         if (p) {
@@ -1037,12 +1384,15 @@ class Board3D {
     this.#frame = requestAnimationFrame(() => {
       this.#frame = 0;
       const now = this.#now();
+      this.#advance(now);                    // 可能換成下一段，棋子重新擺過，所以要最先
       const hopping = this.#stepHops(now);
       const holding = this.#stepHeld(now);
-      const acting = this.#stepActs(now);   // 先做動作再算碎片：這一格剛撒的才畫得到
-      const filming = this.#stepCine(now);
-      const moving = this.#stepBursts(now) || hopping || acting || holding || filming;
-      this.#renderer.render(this.#scene, this.#camera);
+      const acting = this.#stepActs(now);    // 先做動作再算碎片：這一格剛撒的才畫得到
+      const scene = this.#playScene(now);    // 過場的姿勢蓋過平常的
+      const face = this.#azimuth(), moods = this.#stepMoods(now, face), hearts = this.#stepHearts(now, face);
+      const moving = this.#stepBursts(now) || hopping || acting || holding || scene.moving || moods.length > 0 || hearts.moving || this.#later.length > 0;
+      this.#drawEffects([scene.effect, hearts.effect, ...moods]);
+      this.#renderer.render(this.#world, this.#camera);
       if (moving) this.#request();
     });
   }

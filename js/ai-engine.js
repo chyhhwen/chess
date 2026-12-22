@@ -75,14 +75,24 @@ export class Engine {
    * 挑一步。回傳 { uci, value, prob, reason }，reason 是 'mate'（一步殺）或 'policy'（網路的機率）。
    * - temperature 0：網路機率最高的那步；大於 0：照 機率^(1/temperature) 抽，越大越隨便（拿來做弱一點的對手）
    * - mateInOne：有一步殺就直接走（預設開）
+   * - hearts：三滴血時雙方剩幾顆心 { w, b }。網路沒學過這個規則，只補最後一顆心（heartsMoves）：
+   *   對方剩一顆、將得了軍就將軍（reason 是 'hearts'）；自己剩一顆，就不走會讓對方將軍的步（都會的話就沒辦法）
    * - random：0 到 1 的亂數，測試時可以固定
    */
-  async choose(fen, repeats, { temperature = 0, mateInOne = true, random = Math.random } = {}) {
-    const [{ value, moves }] = await this.evaluate([{ fen, repeats }]);
+  async choose(fen, repeats, { temperature = 0, mateInOne = true, hearts = null, random = Math.random } = {}) {
+    let [{ value, moves }] = await this.evaluate([{ fen, repeats }]);
     if (!moves.length) throw new Error(`沒有合法走法：${fen}`);
     if (mateInOne) {
       const mate = findMate(fen, moves.map(m => m.uci));
       if (mate) return { uci: mate, value, prob: moves.find(m => m.uci === mate).prob, reason: 'mate' };
+    }
+    if (hearts) {
+      const { win, safe } = heartsMoves(fen, moves.map(m => m.uci), hearts);
+      if (win.length) {
+        const best = moves.find(m => win.includes(m.uci));
+        return { uci: best.uci, value, prob: best.prob, reason: 'hearts' };
+      }
+      if (safe.length) moves = moves.filter(m => safe.includes(m.uci));
     }
     const pick = temperature > 0 ? sample(moves, temperature, random) : moves[0];
     return { uci: pick.uci, value, prob: pick.prob, reason: 'policy' };
@@ -104,6 +114,24 @@ export function findMate(fen, ucis = legalMoves(fen)) {
     if (mate) return uci;
   }
   return null;
+}
+
+/**
+ * 三滴血的最後一顆心：win 是走了就贏的步（對方剩一顆心時，所有將軍的步）；
+ * safe 是走了之後對方沒辦法馬上將軍的步（自己剩一顆心才算，其他時候是空的）。hearts：雙方剩幾顆心 { w, b }
+ */
+export function heartsMoves(fen, ucis, hearts) {
+  const chess = new Chess(fen);
+  const me = chess.turn(), you = me === 'w' ? 'b' : 'w';
+  const win = [], safe = [];
+  if (hearts[you] > 1 && hearts[me] > 1) return { win, safe };
+  for (const uci of ucis) {
+    chess.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
+    if (hearts[you] <= 1 && chess.inCheck()) win.push(uci);
+    if (hearts[me] <= 1 && !chess.moves().some(san => /[+#]$/.test(san))) safe.push(uci);
+    chess.undo();
+  }
+  return { win, safe };
 }
 
 /** 只在合法走法之間 softmax，結果寫進每項的 prob */

@@ -440,3 +440,69 @@ test('合併紀錄：分岔時 ply 小的優先，一樣就以房主的為準', 
   const longer = [...move, mv(4, 'b8c6'), mv(5, 'f1c4')];
   assert.deepEqual(mergeLogs(longer, resign), resign);
 });
+
+/* ─── 三滴血 ─── */
+
+const hearts = (fen, over = {}) => new Game({ ...(fen ? { fen } : {}), variant: 'hearts', ...over });
+
+test('三滴血：被將軍一次少一顆心，第三次就輸；一般玩法沒有心', () => {
+  assert.equal(new Game().hearts, null);
+  const g = hearts();
+  assert.deepEqual(g.hearts, { w: 3, b: 3 });
+  play(g, 'e2e4', 'e7e5', 'd1h5', 'b8c6', 'h5f7');           // 第一次：Qxf7+
+  assert.deepEqual(g.hearts, { w: 3, b: 2 });
+  play(g, 'e8f7', 'f1c4', 'f7e8', 'c4f7');                   // Bc4+、Bf7+
+  assert.deepEqual(g.hearts, { w: 3, b: 0 });
+  assert.deepEqual(g.result, { winner: 'w', reason: 'hearts' });
+  assert.equal(g.move('e8f7'), null, '結束了');
+});
+
+test('三滴血：將死直接輸，不用扣完；第三次剛好將死算將死', () => {
+  const g = hearts();
+  play(g, 'f2f3', 'e7e5', 'g2g4', 'd8h4');
+  assert.deepEqual(g.hearts, { w: 2, b: 3 });
+  assert.deepEqual(g.result, { winner: 'b', reason: 'checkmate' });
+});
+
+test('三滴血：悔棋時心跟著退回來；紀錄重播、玩法不同', () => {
+  const g = hearts();
+  play(g, 'e2e4', 'f7f6', 'd1h5');
+  assert.equal(g.hearts.b, 2);
+  assert.ok(g.acceptUndo('w'));
+  assert.equal(g.hearts.b, 3);
+  play(g, 'd1h5', 'g7g6');
+  assert.deepEqual(new Game({ events: g.events, variant: 'hearts' }).hearts, { w: 3, b: 2 });
+  assert.equal(new Game({ events: g.events }).hearts, null);
+});
+
+test('三滴血：還有國王以外的子就不算子力不足，超時也看對方有沒有別的子', () => {
+  const lone = '4k3/8/8/8/8/8/8/1N2K3 w - - 0 1';
+  assert.equal(new Game({ fen: lone }).result.reason, 'insufficient');
+  assert.equal(hearts(lone).over, false, '一隻騎士也將得了軍');
+  const bare = hearts('4k3/8/8/8/8/8/3n4/4K3 w - - 0 1');
+  play(bare, 'e1d2');
+  assert.deepEqual(bare.result, { winner: null, reason: 'insufficient' }, '雙方都只剩國王');
+  const flagAfter = (fen, ...ucis) => {
+    const g = hearts(fen, { timeControl: BLITZ });
+    for (const u of ucis) assert.ok(g.move(u, 60000), u);
+    g.flag();
+    return g.result;
+  };
+  assert.deepEqual(flagAfter('4k2r/8/8/8/8/8/8/1N2K3 w - - 0 1', 'b1c3', 'h8h7', 'c3b1'), { winner: 'w', reason: 'timeout' }, '只剩騎士也贏得了');
+  assert.deepEqual(flagAfter('4k3/8/8/8/8/8/4P3/4K3 w - - 0 1', 'e2e4', 'e8e7'), { winner: null, reason: 'timeout' }, '黑方只剩國王');
+});
+
+test('三滴血：剩下的心不一樣就不算同一個局面', () => {
+  // 白后來回：每一輪都在同一格將軍一次，盤面一樣、心少一顆
+  const fen = '7k/8/8/8/8/8/8/K5R1 w - - 0 1';
+  const std = new Game({ fen }), h = hearts(fen);
+  for (const g of [std, h]) play(g, 'g1h1', 'h8g8', 'h1g1', 'g8h8');
+  assert.equal(std.repeats, 2);
+  assert.equal(h.repeats, 1);
+  assert.deepEqual(h.hearts, { w: 3, b: 1 });
+});
+
+test('三滴血：PGN 註明玩法，一般玩法不寫', () => {
+  assert.match(hearts().pgn(), /\[Variant "Three-check"\]/);
+  assert.doesNotMatch(new Game().pgn(), /Variant/);
+});

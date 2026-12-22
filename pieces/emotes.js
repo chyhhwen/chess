@@ -167,6 +167,17 @@ export const EMOTES = {
 /** 所有表情共用的畫框 [x, y, 寬, 高]：17 × 17，頭在正中間，上面留給符號 */
 export const EMOTE_BOX = [-8, -16, 17, 17];
 
+/** 三滴血的心（名牌上的血量）。畫框 HEART_BOX 剛好包住外框 */
+export const HEART = [[grid([
+  '.RR.RR.',
+  'RRRRRRR',
+  'RRRRRRR',
+  '.RRRRR.',
+  '..RRR..',
+  '...R...',
+], -3, -6), grid(['.......', '.w.....'], -3, -6)]];
+export const HEART_BOX = [-4, -7, 9, 8];
+
 /** 表情另外用到的顏色，兩方共用 */
 const EXTRA = {
   w: '#ffffff',                          // 眼睛、愛心的高光
@@ -183,3 +194,4 @@ export const EMOTE_PALETTES = {
   w: { ...PALETTES.w, ...EXTRA, L: '#262530', M: '#262530', shade: { ...PALETTES.w.shade, R: ['r', 'd'] } },
   b: { ...PALETTES.b, ...EXTRA, L: '#f6cf4e', M: '#c4c2d6', shade: { ...PALETTES.b.shade, R: ['r', 'd'] } },
 };
+export const HEART_PALETTE = { ...EXTRA, O: '#262530', shade: { R: ['r', 'd'] } };

@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { Engine, WASM, findMate, legalMoves } from '../js/ai-engine.js';
+import { Engine, WASM, findMate, heartsMoves, legalMoves } from '../js/ai-engine.js';
 import { LEVELS } from '../js/ai.js';
+import { Game } from '../js/game.js';
 
 // 對照資料由訓練專案（chess-zero）產生：PyTorch（CPU、float32）算的合法走法 logit 和價值
 //   python tools/onnx_fixture.py runs/main/net_XXXX.pt --out ../chess/tests/fixtures/onnx-net_XXXX.json
@@ -32,6 +33,28 @@ test('一步殺檢查', () => {
   const fen = 'r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4';
   assert.equal(findMate(fen), 'h5f7');
   assert.equal(findMate('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'), null);
+});
+
+test('三滴血的最後一顆心：對方剩一顆就將軍，自己剩一顆就不讓對方將軍', () => {
+  // 白后可以在 e 線、第 8 橫列等地方將軍
+  const fen = '4k3/8/8/8/8/8/8/Q3K3 w - - 0 1', all = legalMoves(fen);
+  const { win } = heartsMoves(fen, all, { w: 3, b: 1 });
+  assert.ok(win.includes('a1a4') && win.includes('a1a8') && !win.includes('a1a2'));
+  assert.deepEqual(heartsMoves(fen, all, { w: 3, b: 2 }), { win: [], safe: [] }, '還有兩顆：照平常走');
+  // 白方只剩一顆心：城堡離開底線（黑方 Ra1+）、國王走到 f1（黑方 Rxf2+）都會被將軍；先將對方的軍就沒事
+  const danger = '4k3/8/8/8/8/8/r4PPP/1R4K1 w - - 0 1';
+  const { safe } = heartsMoves(danger, legalMoves(danger), { w: 1, b: 3 });
+  assert.ok(safe.includes('h2h3') && safe.includes('b1b8'));
+  assert.ok(!safe.includes('b1b7') && !safe.includes('g1f1'));
+  for (const uci of safe) {
+    const g = new Game({ fen: danger, variant: 'hearts' });
+    g.move(uci);
+    for (const reply of legalMoves(g.fen)) {
+      const after = new Game({ fen: g.fen, variant: 'hearts' });
+      after.move(reply);
+      assert.equal(after.hearts.w, 3, `${uci} ${reply}`);
+    }
+  }
 });
 
 test('對照資料是從對應的存檔產生的', () => {

@@ -57,9 +57,9 @@ const fixed = value => n => new Uint8Array(n).fill(value);
 const counting = () => { let i = 0; return n => Uint8Array.from({ length: n }, () => i++ & 255); };
 
 /** 房主和加入者連好、開好局 */
-function setup({ color = 'w', rand = fixed(1), now, timeControl = null } = {}) {
+function setup({ color = 'w', rand = fixed(1), now, timeControl = null, variant } = {}) {
   const net = network();
-  const host = new Session({ role: 'host', peerId: 'p2pchess-K7M2QX', color, timeControl, randomBytes: rand, now });
+  const host = new Session({ role: 'host', peerId: 'p2pchess-K7M2QX', color, timeControl, variant, randomBytes: rand, now });
   const guest = new Session({ role: 'guest', peerId: 'guest-1', now });
   const [hostEnd, guestEnd] = net.pair();
   host.attach(hostEnd);
@@ -80,7 +80,7 @@ test('互換 HELLO 之後，房主送 GAME_START 開局', () => {
   assert.equal(guest.peerPeerId, 'p2pchess-K7M2QX');
   assert.equal(host.peerPeerId, 'guest-1');
   assert.deepEqual(hostEnd.sent.map(m => m.type), ['HELLO', 'GAME_START']);
-  assert.deepEqual(hostEnd.sent[1], { type: 'GAME_START', gameId: host.gameId, color: 'b', timeControl: null, token: host.token });
+  assert.deepEqual(hostEnd.sent[1], { type: 'GAME_START', gameId: host.gameId, color: 'b', timeControl: null, variant: 'standard', token: host.token });
 });
 
 test('房主選「隨機」時由亂數決定顏色', () => {
@@ -611,7 +611,7 @@ test('加入者沒有同意再來一局就收到 GAME_START：協定錯誤', () 
   const { net, host, guest, hostEnd } = t;
   host.resign();
   net.flush();
-  hostEnd.send({ type: 'GAME_START', gameId: 'ab'.repeat(8), color: 'w', timeControl: null, token: host.token });
+  hostEnd.send({ type: 'GAME_START', gameId: 'ab'.repeat(8), color: 'w', timeControl: null, variant: 'standard', token: host.token });
   net.flush();
   assert.equal(guest.status, 'error');
   assert.equal(guest.error, 'protocol');
@@ -793,7 +793,7 @@ test('加入者重新整理（從存檔恢復）：舊的連線還沒斷，房�
   const { net, host, guest } = t;
   play(t, 'e2e4', 'e7e5');
   const save = guest.snapshot();
-  assert.deepEqual(save, { role: 'guest', gameId: host.gameId, myColor: 'b', token: host.token, timeControl: null, events: host.game.events, clocks: null });
+  assert.deepEqual(save, { role: 'guest', gameId: host.gameId, myColor: 'b', token: host.token, timeControl: null, variant: 'standard', events: host.game.events, clocks: null });
   const reloaded = new Session({ role: 'guest', peerId: 'guest-9', restore: save });
   assert.equal(reloaded.status, 'disconnected');
   assert.deepEqual(reloaded.game.history(), ['e4', 'e5']);
@@ -1291,4 +1291,46 @@ test('不計時的對局：沒有棋鐘，SYNC 的時間是 null', () => {
   const restored = new Session({ role: 'host', peerId: 'p2pchess-K7M2QX', restore: old });
   assert.equal(restored.clocks, null);
   assert.deepEqual(restored.game.history(), ['e4', 'e5']);
+});
+
+/* ─── 玩法 ─── */
+
+test('三滴血：玩法隨 GAME_START 給加入者，再來一局、存檔、重連同步都留著', () => {
+  const { net, host, guest, hostEnd } = setup({ variant: 'hearts', rand: counting() });
+  assert.equal(hostEnd.sent[1].variant, 'hearts');
+  assert.equal(guest.variant, 'hearts');
+  const go = (...ucis) => ucis.forEach(uci => {
+    assert.ok((host.canMove ? host : guest).move(uci), uci);
+    net.flush();
+  });
+  go('e2e4', 'f7f6', 'd1h5');
+  assert.deepEqual(guest.game.hearts, { w: 3, b: 2 });
+
+  // 存檔接回去：心照紀錄重算
+  const save = JSON.parse(JSON.stringify(guest.snapshot()));
+  assert.equal(save.variant, 'hearts');
+  assert.deepEqual(new Session({ role: 'guest', peerId: 'g2', restore: save }).game.hearts, { w: 3, b: 2 });
+  const { variant, ...old } = save;
+  assert.equal(new Session({ role: 'guest', peerId: 'g3', restore: old }).variant, 'standard', '以前的存檔都是一般玩法');
+
+  // 斷線重連：合併之後還是三滴血
+  hostEnd.cut();
+  net.flush();
+  const [h2, g2] = net.pair();
+  host.attach(h2);
+  guest.attach(g2);
+  net.flush();
+  assert.equal(guest.status, 'playing');
+  assert.deepEqual(guest.game.hearts, { w: 3, b: 2 });
+
+  // 扣完三顆：兩邊都結束，再來一局也是三滴血
+  go('g7g6', 'h5g6', 'h7g6', 'f1b5', 'a7a6', 'b5d7');
+  assert.deepEqual(host.game.result, { winner: 'w', reason: 'hearts' });
+  assert.deepEqual(guest.game.result, host.game.result);
+  host.rematch();
+  net.flush();
+  guest.rematch();
+  net.flush();
+  assert.equal(guest.game.ply, 0);
+  assert.deepEqual(guest.game.hearts, { w: 3, b: 3 });
 });

@@ -1,6 +1,6 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { saveGame, loadGame, removeGame, listGames, getTab, setTab, clearTab, getView, setView, EXPIRE_MS } from '../js/storage.js';
+import { saveGame, loadGame, removeGame, listGames, getTab, setTab, clearTab, getView, setView, getCinematic, setCinematic, getMusic, setMusic, getSound, setSound, EXPIRE_MS } from '../js/storage.js';
 
 /** 跟瀏覽器的 Storage 一樣的介面，存在 Map 裡 */
 class FakeStorage {
@@ -41,6 +41,15 @@ test('有計時的棋局：時制和雙方剩下的時間一起存', () => {
   const timed = save({ timeControl: { initial: 180000, increment: 2000 }, clocks: { w: 175000, b: 180000 } });
   saveGame(timed, 1000);
   assert.deepEqual(loadGame('K7M2QX', 'guest'), { ...timed, version: 1, savedAt: 1000 });
+});
+
+test('玩法一起存；以前的存檔沒有這個欄位也讀得回來，不認得的玩法當作沒有', () => {
+  saveGame(save({ variant: 'hearts' }), 1000);
+  assert.equal(loadGame('K7M2QX', 'guest').variant, 'hearts');
+  saveGame(save(), 1000);
+  assert.ok(loadGame('K7M2QX', 'guest'));
+  saveGame(save({ variant: 'nope' }), 1000);
+  assert.equal(loadGame('K7M2QX', 'guest'), null);
 });
 
 test('看不懂、版本不對、跟 key 對不上的存檔都當作沒有', () => {
@@ -93,6 +102,22 @@ test('2D／3D 棋盤：沒存過是 2D，看不懂的值也當 2D，列存檔時
   localStorage.setItem('p2pchess:view', 'xyz');
   assert.equal(getView(), '2d');
 });
+
+for (const [name, key, get, set] of [['過場', 'cine', getCinematic, setCinematic], ['背景音樂', 'music', getMusic, setMusic], ['音效', 'sound', getSound, setSound]]) {
+  test(`${name}：沒存過是開，關掉會記住，存不了的時候當作開`, () => {
+    assert.equal(get(), true);
+    set(false);
+    assert.equal(get(), false);
+    assert.equal(localStorage.getItem(`p2pchess:${key}`), 'off');
+    set(true);
+    assert.equal(get(), true);
+    assert.equal(listGames().length, 0);
+    assert.equal(localStorage.getItem(`p2pchess:${key}`), 'on', '列存檔不會刪掉它');
+    Object.defineProperty(globalThis, 'localStorage', { get() { throw new Error('SecurityError'); }, configurable: true });
+    set(false);
+    assert.equal(get(), true);
+  });
+}
 
 test('存不了（空間滿了、被停用、沒有 storage）也不會丟錯', () => {
   const full = new FakeStorage();

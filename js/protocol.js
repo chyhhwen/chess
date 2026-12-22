@@ -2,9 +2,9 @@
 // 純函式，不碰 DOM 和網路，可以用 node --test 測。
 
 /** 協定版本：訊息格式一改就加 1。雙方不同時，版本舊的一方會被提示重新整理 */
-export const PROTO = 4;
+export const PROTO = 5;
 /** 程式版本，只放在 HELLO 裡方便除錯 */
-export const APP_VERSION = '0.5.0';
+export const APP_VERSION = '0.6.0';
 /** 房主的 peer id 前綴，避免跟別人的 PeerJS 專案撞名 */
 export const PEER_PREFIX = 'p2pchess-';
 /** 對方送來的訊息最多幾個字元。SYNC 會帶整份事件紀錄，留寬一點 */
@@ -16,6 +16,9 @@ export const MAX_EVENTS = 5000;
 export const MAX_CHAT_LENGTH = 200;
 /** 快速表情的代號（圖在 pieces/emotes.js） */
 export const EMOTES = ['happy', 'surprised', 'thinking', 'crying', 'angry', 'love'];
+
+/** 玩法的代號（規則在 game.js）：standard 一般西洋棋、hearts 三滴血 */
+export const VARIANTS = ['standard', 'hearts'];
 
 /* ─── 房間碼 ─── */
 
@@ -72,6 +75,8 @@ const COLOR = oneOf('w', 'b');
 /** 時制格式對不對：null 是不計時；{ initial, increment } 單位是毫秒 */
 export const isTimeControl = nullOr(v => isObject(v) && int(1)(v.initial) && int(0)(v.increment));
 
+export const isVariant = oneOf(...VARIANTS);
+
 /**
  * 事件紀錄裡每種事件的欄位（game.js 開頭有說明）。by 是送出的一方；
  * ABANDON 是對手斷線太久時留下的一方記的（outcome：win 宣告勝利、draw 和棋結束），只會出現在 SYNC 裡
@@ -109,7 +114,7 @@ const FIELDS = {
     token: optional(TOKEN),
   },
   ROOM_FULL: {},
-  GAME_START: { gameId: GAME_ID, color: oneOf('w', 'b'), timeControl: isTimeControl, token: TOKEN },   // color：加入者執的顏色
+  GAME_START: { gameId: GAME_ID, color: oneOf('w', 'b'), timeControl: isTimeControl, variant: isVariant, token: TOKEN },   // color：加入者執的顏色
   MOVE: { v: int(1), ply: int(1), uci: UCI, clock: nullOr(int(0)) },
   OFFER_DRAW: { ply: int(0) },
   ACCEPT_DRAW: { v: int(1), ply: int(0) },

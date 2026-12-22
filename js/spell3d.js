@@ -6,22 +6,17 @@
 // - 城堡：地裂，石柱一根接一根從地上冒出來，最後一叢把對方頂上天
 // - 皇后：冰凍光線，對方從腳開始結冰，凍成一整塊再碎掉
 // - 國王：黃金傳送門，對方飄起來越轉越快、越轉越小，被吸進頭上的門裡
+// - 同一種棋子互吃：魔法對轟（像哈利對佛地魔）。雙方飄到空中，對方也施法（綠色），兩道光在中間撞成一顆光球，
+//   攻擊方差點被推倒，再一口氣推回去，把對方轟回地上，才中招
 //
 // 這裡只算「第幾毫秒的時候，哪裡有什麼方塊、被吃的貓什麼姿勢」，不碰 three.js，node --test 測得到（tests/spell3d.test.js）；
 // 畫由 board3d.js 做，時間表是 cine3d.js 的 cinePlan。同樣的時間算出來永遠一樣（「隨機」也是算出來的），跳過、慢動作都不會亂。
 // 位置的單位是格子（一格是 1，棋盤中心是 0），y 往上；顏色是 sRGB 的 0xrrggbb。
+import { aimOf, bump, hold, lerp, mix, rnd, smooth, span } from './math3d.js';
+import { MAX_CUBES, bag, circle, sparks } from './cubes3d.js';
+import { CLASH_LIFT, clashSpots } from './cine3d.js';
 
 const { sin, cos, PI, hypot, min, max, abs, floor } = Math;
-const clamp01 = u => min(1, max(0, u));
-const span = (t, a, b) => clamp01((t - a) / (b - a));
-const smooth = u => u * u * (3 - 2 * u);
-const bump = (t, a, b) => sin(PI * span(t, a, b));
-const lerp = (a, b, u) => a + (b - a) * u;
-/** 第 i 個的「隨機」數（0 到 1），每次都一樣 */
-const rnd = i => {
-  const v = sin(i * 127.1 + 11.7) * 43758.5453;
-  return v - floor(v);
-};
 
 /**
  * 每種棋子的咒語：
@@ -38,57 +33,32 @@ export const SPELLS = {
   k: { fly: 460, perSq: 35, react: 900, colors: [0xfff7cf, 0xffd24a, 0xe09a1a], light: 0xffd24a, shards: { color: 0xffd24a, mix: 1 } },
 };
 
-/** 一次最多畫幾個方塊（實心的、半透明的各自算） */
-export const MAX_CUBES = 320;
-/** 對方消失之後，剩下的魔法多久散掉（毫秒） */
-export const FADE_MS = 320;
+/** 對轟時光束的顏色：攻擊方用自己咒語的（城堡是石頭色，不像光，換成琥珀色），對方一律用綠的 */
+const BEAMS = { r: [0xfff0c4, 0xffb35c, 0xc9742a] };
+const RIVAL = [0xeaffd6, 0x5dff6f, 0x16a53f];
 
 /** 咒語飛到 dist 格外要多久（毫秒） */
 export const flyMs = (type, dist) => SPELLS[type].fly + SPELLS[type].perSq * dist;
 
-/** 施法的光球在哪：頭上偏前面，從背後也看得到 */
-const HAND = { ahead: 0.32, y: 1.3 };
+/** 施法的光球在哪：頭上偏前面，從背後也看得到；對轟時從胸前射出去 */
+const HAND = { ahead: 0.32, y: 1.3, clash: 0.82 };
 /** 打在對方身體的哪個高度 */
 const CHEST = 0.5;
 
-const aimOf = (from, to) => {
-  const dx = to[0] - from[0], dz = to[1] - from[1], dist = hypot(dx, dz);
-  return dist < 1e-6 ? { d: [0, -1], dist: 0 } : { d: [dx / dist, dz / dist], dist };
-};
+/* ─── 蓄力：腳下（base 那麼高）的魔法陣、往光球聚過去的光點 ─── */
 
-/* ─── 蓄力：腳下的魔法陣、往光球聚過去的光點 ─── */
-
-function charge(add, [hi, mid, lo], from, hand, t, fade, ms) {
-  const size = smooth(span(t, 0, 0.35)) * fade;
+function charge(add, colors, from, hand, t, fade, ms, base = 0) {
+  const size = smooth(span(t, 0, 0.35)) * fade, spin = ms / 420, [hi, mid] = colors;
   if (size <= 0) return;
-  const spin = ms / 420;
-  for (let i = 0; i < 28; i++) {         // 外圈
-    const a = (i / 28) * 2 * PI + spin;
-    add(from[0] + cos(a) * 0.62 * size, 0.03, from[1] + sin(a) * 0.62 * size, 0.06 * size, i % 4 ? mid : hi, { ry: -a });
-  }
-  for (let i = 0; i < 24; i++) {         // 裡面兩個反著轉的三角形，疊成六角星
-    const tri = i % 2, k = floor(i / 2), side = floor(k / 4), f = (k % 4) / 4;
-    const p = [side, side + 1].map(j => (j / 3) * 2 * PI + (tri * PI) / 3 - spin * 0.7);
-    const x = lerp(cos(p[0]), cos(p[1]), f), z = lerp(sin(p[0]), sin(p[1]), f);
-    add(from[0] + x * 0.5 * size, 0.03, from[1] + z * 0.5 * size, 0.045 * size, lo);
-  }
+  circle(add, colors, from, size, spin, base + 0.03);
   if (t >= 1) return;
   for (let i = 0; i < 22; i++) {         // 光點繞著圈往光球吸過去
     const u = (t * 1.6 + rnd(i)) % 1, r = 0.75 * (1 - u), a = i * 2.4 + u * 5;
-    add(hand[0] + cos(a) * r, lerp(0.1 + rnd(i + 50) * 0.8, hand[1], u), hand[2] + sin(a) * r, 0.05 * bump(u, 0, 1) * size, i % 3 ? mid : hi, { ry: a });
+    add(hand[0] + cos(a) * r, lerp(base + 0.1 + rnd(i + 50) * 0.8, hand[1], u), hand[2] + sin(a) * r, 0.05 * bump(u, 0, 1) * size, i % 3 ? mid : hi, { ry: a });
   }
   const orb = 0.17 * smooth(t);
   add(...hand, orb, hi, { ry: spin * 3, rx: spin * 2 });
   add(...hand, orb * 2, mid, { ry: -spin * 2, rx: spin, glass: true });
-}
-
-/** 中招的那一下往外噴的光點 */
-function sparks(add, colors, at, t, n = 26, reach = 0.9) {
-  if (t <= 0 || t >= 1) return;
-  for (let i = 0; i < n; i++) {
-    const a = rnd(i) * 2 * PI, up = rnd(i + 99) * 1.6 - 0.5, r = reach * (0.4 + rnd(i + 7) * 0.6) * (1 - (1 - t) ** 2);
-    add(at[0] + cos(a) * r, max(0.04, at[1] + up * r), at[2] + sin(a) * r, 0.08 * (1 - t), colors[i % colors.length], { ry: a + t * 6, rx: t * 5 });
-  }
 }
 
 /* ─── 每種咒語。c：{ from, to, hand, d, dist, colors, fly: 飛到哪（0 到 1）, hit: 中招後（0 到 1，還沒中是 -1）, fade: 剩多少（1 到 0）, ms } ─── */
@@ -259,27 +229,97 @@ const DRAW = {
   },
 };
 
+/* ─── 魔法對轟 ─── */
+
+/** 兩道光撞在哪裡：0 在攻擊方手上、1 打到對方。先被推回來，再慢慢推過去，最後一口氣推到底 */
+function frontAt(plan, u) {
+  const t = span(u, ...plan.clash);
+  const wrestle = 0.5 - 0.21 * bump(t, 0.04, 0.66) + 0.14 * smooth(span(t, 0.6, 1)) + 0.012 * sin(u / 21) * bump(t, 0, 1);
+  return lerp(wrestle, 1, smooth(span(u, plan.push, lerp(plan.push, plan.impact, 0.45))));
+}
+
+/**
+ * 對轟到 u 毫秒時，雙方在哪裡（[x, y, z]，腳底）：先飄到空中面對面，攻擊方一直飄著，對方最後被轟回自己那格
+ */
+export function clashAt(plan, u, from, to) {
+  const { d } = aimOf(from, to), spots = clashSpots(from, to);
+  const up = smooth(span(u, 120, plan.windup + 160)), bob = 0.05 * sin(u / 190) * up;
+  const front = u < plan.cast ? 0.5 : frontAt(plan, u), shove = (front - 0.5) * 0.5 * hold(u, plan.cast, plan.clash[0], plan.impact, plan.fall);
+  const a = mix(from, spots.a, up), b = mix(to, spots.b, up), down = span(u, lerp(plan.push, plan.impact, 0.4), plan.impact) ** 2;
+  return {
+    a: [a[0] + d[0] * shove, CLASH_LIFT * up + bob, a[1] + d[1] * shove],
+    b: [lerp(b[0] + d[0] * shove, to[0], down), (CLASH_LIFT * up - bob) * (1 - down), lerp(b[1] + d[1] * shove, to[1], down)],
+    front,
+  };
+}
+
+/** 一道抖來抖去的光束，外面繞著一圈小方塊 */
+function beam(add, [hi, mid, lo], from, to, ms, seed) {
+  const len = hypot(...from.map((v, i) => to[i] - v)), n = max(1, Math.ceil(len / 0.085)), { d } = aimOf([from[0], from[2]], [to[0], to[2]]);
+  for (let i = 0; i < n; i++) {
+    const u = (i + 0.5) / n, w = 0.06 * sin(PI * u), a = u * len * 8 - ms / 34 + seed;
+    const p = mix(from, to, u), y = p[1] + w * sin(u * 13 - ms / 27 + seed), out = w * sin(u * 17 + ms / 31 + seed);
+    const at = r => [p[0] - d[1] * (out + r * cos(a)), y + r * sin(a), p[2] + d[0] * (out + r * cos(a))];
+    add(...at(0), 0.1, hi, { ry: a, rx: a });
+    add(...at(0), 0.25, mid, { ry: a * 0.5, glass: true });
+    if (i % 2) add(...at(0.17), 0.055, i % 4 === 1 ? mid : lo, { ry: a });
+  }
+}
+
+/** 蓄力（雙方都有魔法陣）、兩道光撞在一起的光球和噴出來的火花 */
+function clash(add, plan, u, from, to, colors) {
+  const { d } = aimOf(from, to), { a, b, front } = clashAt(plan, u, from, to);
+  const hand = ([x, y, z], dir) => [x + d[0] * HAND.ahead * dir, y + HAND.clash, z + d[1] * HAND.ahead * dir];
+  const mine = hand(a, 1), theirs = hand(b, -1), ready = span(u, plan.windup, plan.cast);
+  charge(add, colors, [a[0], a[2]], mine, ready, 1 - span(u, plan.fall, plan.hop), u, a[1]);
+  charge(add, RIVAL, [b[0], b[2]], theirs, ready, 1 - span(u, plan.push, plan.push + 120), -u, b[1]);
+  if (u < plan.cast) return { at: mix(mine, theirs, 0.5), power: 0.4 * ready };
+  if (u >= plan.impact) return null;
+
+  const [meet] = plan.clash, reach = smooth(span(u, plan.cast, meet)), broke = span(u, plan.push, plan.impact);
+  const ball = mix(mine, theirs, front);
+  beam(add, colors, mine, mix(mine, ball, reach), u, 0);
+  if (broke < 0.45) beam(add, RIVAL, theirs, mix(theirs, ball, reach), u, 2);
+  if (reach < 1) return { at: ball, power: 0.6 };
+
+  const pulse = 1 + 0.18 * sin(u / 24) + 0.9 * broke, all = [...colors, ...RIVAL];
+  for (let i = 0; i < 3; i++) add(...ball, 0.27 * pulse, i % 2 ? RIVAL[0] : colors[0], { ry: u / 70 + i, rx: u / 90 + i * 2, rz: i });
+  add(...ball, 0.66 * pulse, colors[1], { ry: u / 110, rx: u / 80, glass: true });
+  add(...ball, 0.52 * pulse, RIVAL[1], { ry: -u / 90, rz: u / 100, glass: true });
+  for (let i = 0; i < 54; i++) {         // 往四面八方噴的火花，會往下掉
+    const life = (u / 380 + rnd(i)) % 1, k = i * 7 + floor(u / 380 + rnd(i)) * 31, s = rnd(k) * 2 * PI, speed = 0.55 + 0.9 * rnd(k + 1);
+    const side = cos(s) * speed * life, along = (rnd(k + 2) - 0.5) * 0.9 * life;
+    add(ball[0] - d[1] * side + d[0] * along, ball[1] + sin(s) * speed * life - 0.55 * life * life, ball[2] + d[0] * side + d[1] * along, 0.09 * (1 - life), all[k % 6], { ry: s, rx: life * 8 });
+  }
+  const ring = (u / 330) % 1;            // 一圈一圈往外推的震波（垂直於光束）
+  for (let i = 0; i < 22; i++) {
+    const s = (i / 22) * 2 * PI, r = 0.2 + ring * 0.85;
+    add(ball[0] - d[1] * cos(s) * r, ball[1] + sin(s) * r, ball[2] + d[0] * cos(s) * r, 0.07 * (1 - ring), i % 2 ? RIVAL[1] : colors[1], { ry: s });
+  }
+  return { at: ball, power: 1.5 + 0.5 * sin(u / 24) };
+}
+
 /**
  * 過場到 u 毫秒時，魔法長什麼樣子。from、to 是攻擊方、被吃的貓在哪（[x, z]）。
- * 回傳 { cubes: 實心的發光方塊, glass: 半透明的, light: { at, color, power } }；
- * 每個方塊是 { p: 中心 [x, y, z], s: [寬, 高, 深], r: [rx, ry, rz], color }
+ * 回傳 { cubes: 實心的發光方塊, glass: 半透明的, light: { at, color, power } }（方塊的格式見 cubes3d.js）
  */
 export function spellAt(type, plan, u, from, to) {
   const { colors, light } = SPELLS[type];
   const { d, dist } = aimOf(from, to);
-  const hand = [from[0] + d[0] * HAND.ahead, HAND.y, from[1] + d[1] * HAND.ahead];
-  const cubes = [], glass = [];
-  const add = (x, y, z, s, color, { rx = 0, ry = 0, rz = 0, glass: clear = false } = {}) => {
-    const size = Array.isArray(s) ? s : [s, s, s], list = clear ? glass : cubes;
-    if (min(...size) > 0.001 && list.length < MAX_CUBES) list.push({ p: [x, y, z], s: size, r: [rx, ry, rz], color });
-  };
-  const none = { cubes, glass, light: { at: hand, color: light, power: 0 } };
-  if (u < plan.windup || u >= plan.fall + FADE_MS) return none;
+  const start = plan.clash ? clashAt(plan, u, from, to).a : [from[0], 0, from[1]];   // 對轟時攻擊方飄在空中
+  const hand = [start[0] + d[0] * HAND.ahead, start[1] + (plan.clash ? HAND.clash : HAND.y), start[2] + d[1] * HAND.ahead];
+  const { cubes, glass, add } = bag(plan.clash ? MAX_CUBES * 2 : MAX_CUBES);   // 對轟是兩份魔法
+  if (u < plan.windup || u >= plan.fall + plan.fade) return { cubes, glass, light: { at: hand, color: light, power: 0 } };
 
-  const ready = span(u, plan.windup, plan.cast), fly = span(u, plan.cast, plan.impact);
-  const hit = u < plan.impact ? -1 : span(u, plan.impact, plan.fall), fade = 1 - span(u, plan.fall, plan.fall + FADE_MS);
-  charge(add, colors, from, hand, ready, 1 - span(u, plan.impact, plan.impact + 200), u);
-  if (u >= plan.cast) DRAW[type](add, { from, to, hand, d, dist, colors, fly, hit, fade, ms: u });
+  const ready = span(u, plan.windup, plan.cast), fly = span(u, plan.push, plan.impact);
+  const hit = u < plan.impact ? -1 : span(u, plan.impact, plan.fall), fade = 1 - span(u, plan.fall, plan.fall + plan.fade);
+  if (plan.clash) {
+    const glow = clash(add, plan, u, from, to, BEAMS[type] ?? colors);
+    if (glow) return { cubes, glass, light: { color: floor(u / 70) % 2 ? RIVAL[1] : light, ...glow } };
+  } else {
+    charge(add, colors, from, hand, ready, 1 - span(u, plan.impact, plan.impact + 200), u);
+  }
+  if (u >= plan.push) DRAW[type](add, { from, to, hand, d, dist, colors, fly, hit, fade, ms: u });
 
   // 光：蓄力時在光球，飛的時候跟著過去，中招時最亮，之後閃爍著暗下去
   const at = [lerp(hand[0], to[0], fly), lerp(hand[1], 0.9, fly), lerp(hand[2], to[1], fly)];
@@ -291,7 +331,7 @@ export function spellAt(type, plan, u, from, to) {
 
 const STILL = { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0, s: 1, glow: 0, dark: 0 };
 
-// t：中招後 0 到 1；d：從攻擊方往被吃的貓的方向；ms：過場的時間（發抖用）
+// t：中招後 0 到 1；d：從攻擊方往被吃的貓的方向；ms：過場的時間（發抖用）。rx、rz 是照棋盤的方向歪
 const REACT = {
   p: (t, d) => ({                        // 往後飛、翻跟斗
     x: d[0] * 0.95 * t, z: d[1] * 0.95 * t, y: 3.4 * t * (1 - t) + 0.15 * t,
@@ -321,7 +361,13 @@ const REACT = {
  * glow 發出咒語顏色的光（0 到 1）、dark 變黑（0 到 1）。咒語飛過來的時候會怕得發抖
  */
 export function victimPose(type, plan, u, from, to) {
+  const { d } = aimOf(from, to);
+  if (u >= plan.impact) return { ...STILL, ...REACT[type](span(u, plan.impact, plan.fall), d, u) };
+  if (plan.clash) {                      // 飄在空中往前頂，最後往後仰著摔下去
+    const { b } = clashAt(plan, u, from, to), push = 0.24 * hold(u, plan.cast, plan.cast + 150, plan.push, plan.push + 60) - 0.7 * bump(u, plan.push, plan.impact);
+    const shake = 0.045 * sin(u / 12) * hold(u, plan.cast, plan.cast + 150, plan.push, plan.impact);
+    return { ...STILL, x: b[0] - to[0], y: b[1], z: b[2] - to[1], rx: -d[1] * push + shake * d[0], rz: d[0] * push + shake * d[1], glow: bump(u, plan.push, plan.impact) };
+  }
   if (u < plan.cast) return { ...STILL };
-  if (u < plan.impact) return { ...STILL, rz: 0.05 * sin(u / 16) * span(u, plan.cast, plan.impact) };
-  return { ...STILL, ...REACT[type](span(u, plan.impact, plan.fall), aimOf(from, to).d, u) };
+  return { ...STILL, rz: 0.05 * sin(u / 16) * span(u, plan.cast, plan.impact) };
 }

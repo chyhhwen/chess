@@ -3,7 +3,7 @@
 //
 // 用法：
 //   const ai = new Ai({ level, onProgress });  // level 是 LEVELS 的一項；馬上開始在背景下載、載入模型
-//   const { uci } = await ai.move(game.fen, game.repeats);
+//   const { uci } = await ai.move(game.fen, game.repeats, game.hearts);
 //   ai.close();                                // 不用了就關掉 worker
 // 模型下載或載入失敗：ready 和之後的每個 move() 都會 reject 同一個錯誤。
 
@@ -69,11 +69,11 @@ export class Ai {
 
   /**
    * 電腦在這個局面要走哪一步。回傳 { uci, value, prob, reason, ms }（見 ai-engine.js 的 choose）。
-   * repeats：Game 的 repeats。多隨便看這個強度的 temperature
+   * repeats、hearts：Game 的 repeats、hearts。多隨便看這個強度的 temperature
    */
-  async move(fen, repeats) {
+  async move(fen, repeats, hearts = null) {
     await this.ready;
-    return this.#ask({ type: 'move', fen, repeats, temperature: this.level.temperature });
+    return this.#ask({ type: 'move', fen, repeats, hearts, temperature: this.level.temperature });
   }
 
   /** 這台裝置評估一個局面平均幾毫秒 */

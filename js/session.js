@@ -63,6 +63,7 @@ export class Session {
   #proto;
   #color;
   #timeControl;
+  #variant;
   #randomBytes;
   #onChange;
   #now;
@@ -92,6 +93,7 @@ export class Session {
    * @param {string} o.peerId 自己的 peer id，放進 HELLO
    * @param {'random' | 'w' | 'b'} [o.color] 房主執的顏色（第一局；再來一局時顏色互換）
    * @param {null | { initial: number, increment: number }} [o.timeControl] 房主選的時制，null 是不計時
+   * @param {'standard' | 'hearts'} [o.variant] 房主選的玩法（game.js）
    * @param {(n: number) => Uint8Array} [o.randomBytes] 測試時可以換成固定的亂數
    * @param {(session: Session) => void} [o.onChange] 狀態有變就呼叫，畫面據此重畫
    * @param {number} [o.proto] 協定版本，只有測試「對方版本比較舊」時才換
@@ -99,7 +101,7 @@ export class Session {
    * @param {() => number} [o.now] 現在的時間（毫秒），給棋鐘和斷線計時用。只會往前走，不受使用者調系統時間影響；測試時可以換
    */
   constructor({
-    role, peerId, color = 'random', timeControl = null, randomBytes = defaultRandomBytes, onChange = () => {},
+    role, peerId, color = 'random', timeControl = null, variant = 'standard', randomBytes = defaultRandomBytes, onChange = () => {},
     proto = PROTO, restore = null, now = () => performance.now(),
   }) {
     if (role !== 'host' && role !== 'guest') throw new Error(`role 只能是 host 或 guest：${role}`);
@@ -108,12 +110,14 @@ export class Session {
     this.#proto = proto;
     this.#color = color;
     this.#timeControl = timeControl;
+    this.#variant = variant;
     this.#randomBytes = randomBytes;
     this.#onChange = onChange;
     this.#now = now;
     if (restore) {
       this.#timeControl = restore.timeControl ?? null;
-      this.#game = new Game({ events: restore.events, timeControl: this.#timeControl });   // 紀錄不合法會丟錯，由呼叫的人處理
+      this.#variant = restore.variant ?? 'standard';   // 以前的存檔沒有玩法，都是一般西洋棋
+      this.#game = new Game({ events: restore.events, timeControl: this.#timeControl, variant: this.#variant });   // 紀錄不合法會丟錯，由呼叫的人處理
       this.#setClock(restore.clocks);
       this.#gameId = restore.gameId;
       this.#myColor = restore.myColor;
@@ -131,6 +135,7 @@ export class Session {
   get gameId() { return this.#gameId; }
   get token() { return this.#token; }
   get timeControl() { return this.#timeControl; }
+  get variant() { return this.#variant; }
   get peerPeerId() { return this.#peerPeerId; }
   /** 正在等對方的 SYNC（操作鎖住） */
   get syncing() { return this.#syncing !== null; }
@@ -148,7 +153,7 @@ export class Session {
     if (!this.#game || !this.#token) return null;
     return {
       role: this.#role, gameId: this.#gameId, myColor: this.#myColor, token: this.#token,
-      timeControl: this.#timeControl, events: this.#game.events, clocks: this.clocks,
+      timeControl: this.#timeControl, variant: this.#variant, events: this.#game.events, clocks: this.clocks,
     };
   }
 
@@ -424,7 +429,7 @@ export class Session {
     this.#peerPeerId = hello.peerId;
     if (hello.gameId !== this.#gameId) {
       // 加入者沒收到再來一局的 GAME_START：補送，再用 SYNC 補上新局的事件
-      this.#send({ type: 'GAME_START', gameId: this.#gameId, color: opposite(this.#myColor), timeControl: this.#timeControl, token: this.#token });
+      this.#send({ type: 'GAME_START', gameId: this.#gameId, color: opposite(this.#myColor), timeControl: this.#timeControl, variant: this.#variant, token: this.#token });
     }
     this.#startSync();
   }
@@ -456,7 +461,7 @@ export class Session {
   #hostStartGame(guestColor) {
     this.#gameId = newGameId(this.#randomBytes);
     this.#newGame();
-    this.#send({ type: 'GAME_START', gameId: this.#gameId, color: guestColor, timeControl: this.#timeControl, token: this.#token });
+    this.#send({ type: 'GAME_START', gameId: this.#gameId, color: guestColor, timeControl: this.#timeControl, variant: this.#variant, token: this.#token });
     this.#changed();
   }
 
@@ -472,6 +477,7 @@ export class Session {
     this.#token = msg.token;
     this.#myColor = msg.color;
     this.#timeControl = msg.timeControl;
+    this.#variant = msg.variant;
     this.#newGame();
     if (this.#status === 'waiting') this.#status = 'playing';
     this.#changed();
@@ -517,7 +523,7 @@ export class Session {
     const events = sameGame ? mergeLogs(host.events, guest.events) : host.events;
     let game;
     try {
-      game = new Game({ events, timeControl: this.#timeControl });
+      game = new Game({ events, timeControl: this.#timeControl, variant: this.#variant });
     } catch {
       return this.#fail('desync');   // 合併後不合法（例如雙方的程式版本不一樣）
     }
@@ -637,7 +643,7 @@ export class Session {
 
   /** 開新局（第一局或再來一局）：清掉上一局的請求和提示，聊天留著 */
   #newGame() {
-    this.#game = new Game({ timeControl: this.#timeControl });
+    this.#game = new Game({ timeControl: this.#timeControl, variant: this.#variant });
     this.#setClock(null);
     this.#offer = noRequest();
     this.#undo = noRequest();

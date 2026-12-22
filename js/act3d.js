@@ -6,6 +6,8 @@
 // - 皇后：愛漂亮，轉一圈、歪頭、撒彩帶    - 國王：什麼都不做，只有皇冠彈起來掉回頭上
 //
 // 單位：位移是像素（跟 pieces/cats.js 一樣，y 往上），角度是弧度。開頭和結尾都是原本的姿勢，才不會跳一下。
+import { bump, clamp01, hold, smooth, span } from './math3d.js';
+import { CAST_AT } from './cine3d.js';
 
 /** 每種棋子拆成幾個會各自動的部位：layers 是 PIECES_3D 的第幾層，pivot 是轉動、縮放的中心 [x, y] */
 export const ACT_PARTS = {
@@ -29,13 +31,6 @@ export const ACT_BITS = {
 };
 
 const { sin, PI } = Math;
-/** t 在 a 到 b 之間走了多少（0 到 1，外面夾住） */
-const span = (t, a, b) => Math.min(1, Math.max(0, (t - a) / (b - a)));
-const smooth = u => u * u * (3 - 2 * u);
-/** 在 a 到 b 之間鼓起來一次：0 → 1 → 0 */
-const bump = (t, a, b) => sin(PI * span(t, a, b));
-/** a 到 b 慢慢變 1，停住，c 到 d 慢慢變回 0 */
-const hold = (t, a, b, c, d) => smooth(span(t, a, b)) * (1 - smooth(span(t, c, d)));
 /** 壓扁：u 是壓多扁 */
 const squash = u => ({ sx: 1 + u * 0.6, sy: 1 - u });
 
@@ -110,7 +105,7 @@ export function heldPose(type, s) {
 export const actPose = (type, t) => fullPose(type, POSES[type](t));
 
 /** 沒寫到的部位、數值補成原本的姿勢 */
-function fullPose(type, { whole, parts = {}, shut = false }) {
+export function fullPose(type, { whole, parts = {}, shut = false }) {
   return {
     whole: { ...REST, ...whole },
     parts: Object.fromEntries(Object.keys(ACT_PARTS[type]).map(k => [k, { ...REST, ...parts[k] }])),
@@ -173,3 +168,29 @@ const ATTACKS = {
 
 /** 棋子 type 施法到 t（0 到 1）時的姿勢，格式跟 actPose 一樣 */
 export const attackPose = (type, t) => fullPose(type, ATTACKS[type](t));
+
+/** 往前傾 u 弧度（whole 的欄位）：主教是側身，臉朝 +x */
+export const lean = (type, u) => (type === 'b' ? { rz: -u } : { rx: u });
+
+/**
+ * 過場到 u 毫秒時，攻擊方施法的姿勢（plan 是 cine3d.js 的 cinePlan）。
+ * 魔法對轟時停在咒語飛出去的那一刻，整隻往前頂、一直發抖，推過去之後才收尾
+ */
+export function castPose(type, plan, u) {
+  const t = (Math.min(u, plan.cast) - plan.windup + Math.max(0, u - plan.push)) / plan.act;
+  const pose = attackPose(type, clamp01(t));
+  if (!plan.clash) return pose;
+  const strain = hold(u, plan.cast, plan.cast + 150, plan.push, plan.impact);
+  const push = lean(type, 0.24 * strain), shake = 0.045 * sin(u / 13) * strain;
+  pose.whole.rx += push.rx ?? shake;
+  pose.whole.rz += push.rz ?? shake;
+  return pose;
+}
+
+/** 三滴血：國王被將軍、少一顆心，痛得縮一下、甩甩頭（t 從 0 到 1） */
+export const HURT_MS = 520;
+export const hurtPose = (type, t) => fullPose(type, {
+  whole: { x: 1.6 * sin(9 * PI * t) * (1 - t), y: 3 * bump(t, 0, 0.35), ...squash(0.16 * bump(t, 0, 0.4)) },
+  parts: { head: { rz: 0.22 * sin(7 * PI * t) * (1 - t) }, crown: { y: 4 * bump(t, 0, 0.5) } },
+  shut: t < 0.75,
+});

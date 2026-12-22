@@ -17,9 +17,16 @@
 // - 雙方的第一步不計時：不扣時間、不加秒，黑方走完第一步才開始（onClock）
 // - 走子回報的時間不能比上次回報的多（加秒除外）；悔棋不退還時間
 // - 超時判輸，但對方的子力不可能將死時算和棋
+//
+// 玩法（variant）：'standard' 是一般西洋棋；'hearts' 是「三滴血」（規則同 lichess 的 Three-check）：
+// - 國王有 HEARTS 顆心，被將軍一次少一顆（雙將也算一次），沒了就輸；將死照樣算輸。悔棋時心跟著退回來
+// - 只要還有國王以外的子就能將軍，所以雙方都只剩國王才算子力不足，超時也是只看對方有沒有別的子
+// - 剩下的心不一樣就不算同一個局面（判重複用）
 import { Chess } from '../vendor/chess.js';
 
 export const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+/** 三滴血：每個國王有幾顆心 */
+export const HEARTS = 3;
 const UCI = /^[a-h][1-8][a-h][1-8][qrbn]?$/;
 /** 前兩個半回合（雙方的第一步）不計時 */
 const FREE_PLIES = 2;
@@ -71,6 +78,9 @@ export function canMate(board, color) {
     && theirs.some(p => p.type === 'n' || p.type === 'p' || (p.type === 'b' && !shades.has(shade(p)))));
 }
 
+/** color 有沒有國王以外的子（三滴血：有就將得了軍，就還贏得了） */
+const hasArmy = (board, color) => board.flat().some(p => p && p.color === color && p.type !== 'k');
+
 /** 對局結果 → PGN 的結果記號 */
 const RESULT_TOKEN = r => (!r ? '*' : r.winner === 'w' ? '1-0' : r.winner === 'b' ? '0-1' : '1/2-1/2');
 /** 毫秒 → PGN 的 %clk 格式：0:02:59 */
@@ -82,6 +92,8 @@ const pgnClock = ms => {
 export class Game {
   #startFen;
   #timeControl;          // { initial, increment }（毫秒），null 是不計時
+  #variant;              // 'standard' 或 'hearts'
+  #hearts = null;        // 三滴血：雙方剩幾顆心 { w, b }；其他玩法是 null
   #clocks;               // 雙方最後一次回報的剩餘時間 { w, b }，不計時是 null
   #chess;
   #counts = new Map();   // 局面 hash → 出現次數，用來判斷重複局面（含起始局面）
@@ -92,9 +104,10 @@ export class Game {
   #result = null;        // { winner: 'w' | 'b' | null, reason }
 
   /** fen 只給測試用；正式對局一律從標準開局開始 */
-  constructor({ events = [], fen = START_FEN, timeControl = null } = {}) {
+  constructor({ events = [], fen = START_FEN, timeControl = null, variant = 'standard' } = {}) {
     this.#startFen = fen;
     this.#timeControl = timeControl;
+    this.#variant = variant;
     this.#clocks = timeControl && { w: timeControl.initial, b: timeControl.initial };
     this.#reset();
     this.#result = this.#evaluate();
@@ -115,6 +128,9 @@ export class Game {
   /** 現在這個局面含現在出現過幾次（判重複局面用的同一個計數）；AI 的盤面編碼要用 */
   get repeats() { return this.#repeats(); }
   get timeControl() { return this.#timeControl && { ...this.#timeControl }; }
+  get variant() { return this.#variant; }
+  /** 三滴血：雙方剩幾顆心 { w, b }；其他玩法是 null */
+  get hearts() { return this.#hearts && { ...this.#hearts }; }
   /** 雙方最後一次回報的剩餘時間（還沒走過就是一開始的時間），不計時是 null。悔棋不退還，不會跟著退回 */
   get clocks() { return this.#clocks && { ...this.#clocks }; }
   /** 現在該扣誰的時間：輪到的一方；不計時、還在雙方的第一步、已經結束是 null */
@@ -216,7 +232,7 @@ export class Game {
       case 'FLAG':
         if (this.onClock === null || e.by !== this.onClock || e.ply !== this.ply) return false;
         this.#clocks[e.by] = 0;
-        this.#result = { winner: canMate(this.board(), opposite(e.by)) ? opposite(e.by) : null, reason: 'timeout' };
+        this.#result = { winner: this.#canWin(opposite(e.by)) ? opposite(e.by) : null, reason: 'timeout' };
         break;
       case 'ACCEPT_UNDO': {
         const target = isColor(e.by) ? this.undoTarget(opposite(e.by)) : null;
@@ -256,6 +272,7 @@ export class Game {
   pgn({ event = '?', site = '?', date = '????.??.??', round = '-', white = '?', black = '?' } = {}) {
     const result = RESULT_TOKEN(this.#result);
     const tags = [['Event', event], ['Site', site], ['Date', date], ['Round', round], ['White', white], ['Black', black], ['Result', result]];
+    if (this.#hearts) tags.push(['Variant', 'Three-check']);   // lichess 認得的名稱
     if (this.#startFen !== START_FEN) tags.push(['SetUp', '1'], ['FEN', this.#startFen]);
     const tc = this.#timeControl;
     if (tc) tags.push(['TimeControl', `${tc.initial / 1000}+${tc.increment / 1000}`]);
@@ -311,6 +328,7 @@ export class Game {
     this.#moves = [];
     this.#sans = [];
     this.#last = null;
+    this.#hearts = this.#variant === 'hearts' ? { w: HEARTS, b: HEARTS } : null;
     this.#count();
   }
 
@@ -323,14 +341,26 @@ export class Game {
     this.#moves.push(e);
     this.#sans.push(legal.san);
     this.#last = { from, to: legal.to };
+    if (this.#hearts && this.#chess.inCheck()) this.#hearts[this.turn]--;
     this.#count();
     return true;
   }
 
-  #repeats() { return this.#counts.get(this.#chess.hash()) ?? 0; }
+  /** 局面的代號：一樣的才算重複 */
+  #position() {
+    const h = this.#hearts;
+    return this.#chess.hash() + (h ? `:${h.w}${h.b}` : '');
+  }
+
+  #repeats() { return this.#counts.get(this.#position()) ?? 0; }
+
+  /** color 還有沒有可能贏（超時、子力不足用） */
+  #canWin(color) {
+    return this.#hearts ? hasArmy(this.board(), color) : canMate(this.board(), color);
+  }
 
   #count() {
-    const h = this.#chess.hash();
+    const h = this.#position();
     this.#counts.set(h, (this.#counts.get(h) ?? 0) + 1);
   }
 
@@ -338,8 +368,9 @@ export class Game {
   #evaluate() {
     const c = this.#chess;
     if (c.isCheckmate()) return { winner: opposite(c.turn()), reason: 'checkmate' };
+    for (const side of ['w', 'b']) if (this.#hearts?.[side] <= 0) return { winner: opposite(side), reason: 'hearts' };
     if (c.isStalemate()) return { winner: null, reason: 'stalemate' };
-    if (c.isInsufficientMaterial()) return { winner: null, reason: 'insufficient' };
+    if (this.#hearts ? !hasArmy(this.board(), 'w') && !hasArmy(this.board(), 'b') : c.isInsufficientMaterial()) return { winner: null, reason: 'insufficient' };
     if (this.#repeats() >= 5) return { winner: null, reason: 'fivefold' };
     if (halfmoveClock(c.fen()) >= 150) return { winner: null, reason: 'seventyfive' };
     return null;

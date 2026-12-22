@@ -31,6 +31,7 @@ export class ChatView {
   #seen = 0;              // 已經畫出來的最後一則的 id
   #color = null;          // 表情按鈕現在用的顏色
   #bubbles = new Map();   // 泡泡元素 → 收起來的計時器
+  #onShow;
 
   /**
    * @param {object} o
@@ -39,9 +40,11 @@ export class ChatView {
    * @param {HTMLElement} o.emotes 放表情按鈕的容器
    * @param {(text: string) => boolean} o.onText 送出文字，送出去了回傳 true（輸入框才清空）
    * @param {(emote: string) => void} o.onEmote 送出表情
+   * @param {(color: string, emote: string) => void} [o.onShow] 畫面上冒出一個表情（自己或對手送的）
    */
-  constructor({ log, form, emotes, onText, onEmote }) {
+  constructor({ log, form, emotes, onText, onEmote, onShow }) {
     this.#log = log;
+    this.#onShow = onShow;
     this.#input = form.querySelector('input');
     this.#send = form.querySelector('button');
     this.#input.maxLength = MAX_CHAT_LENGTH;
@@ -97,6 +100,8 @@ export class ChatView {
       this.#log.append(item(m));
       this.#bubble(bubbleFor(m.color), m);
     }
+    const last = fresh.findLast(m => m.emote);   // 一次來好幾個只做最後一個
+    if (last) this.#onShow?.(last.color, last.emote);
     this.#seen = fresh.at(-1).id;
     while (this.#log.children.length > MAX_ITEMS) this.#log.firstElementChild.remove();
     this.#log.scrollTop = this.#log.scrollHeight;
