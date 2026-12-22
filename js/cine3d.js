@@ -74,6 +74,15 @@ export function cineShot(from, victim, push, { side = 1, lift = 0 } = {}) {
   return { eye: mix(start.eye, end.eye), aim: mix(start.aim, end.aim) };
 }
 
+/** 棋子的臉在 rotation.y = 0 時朝哪（從 +z 往 +x 轉幾弧度）：主教是側身，臉朝 +x，其他都朝 +z */
+const FRONT = { b: Math.PI / 2 };
+
+/** 站在 from、本來轉 home 弧度的 type 要再轉多少，臉才會朝著 to（從比較近的那一邊轉，-π 到 π） */
+export function turnTo(type, home, from, to) {
+  const a = Math.atan2(to[0] - from[0], to[1] - from[1]) - (FRONT[type] ?? 0) - home;
+  return Math.atan2(Math.sin(a), Math.cos(a));
+}
+
 /** 一隻貓多寬（半徑）、多高（格）：算有沒有擋到鏡頭用 */
 const BODY = 0.5;
 const TALL = 1.2;

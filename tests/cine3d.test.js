@@ -1,7 +1,7 @@
 // 3D 吃子過場的時間表和鏡頭（js/cine3d.js）
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cinePlan, cineAt, cineShot, pickView, blocks, rateAt, SLOW_RATE, CINE_IN } from '../js/cine3d.js';
+import { cinePlan, cineAt, cineShot, pickView, blocks, turnTo, rateAt, SLOW_RATE, CINE_IN } from '../js/cine3d.js';
 
 const plan = cinePlan({ windup: 700, fly: 400, react: 600, hop: 300 });
 
@@ -80,5 +80,20 @@ test('旁邊有棋子時換一側或抬高；剩下會擋到的都列在 hide，
   for (let push = 0; push <= 1; push += 0.125) {
     const shot = cineShot(from, victim, push, full.view);
     for (const { sq, at } of all) if (blocks(at, shot.eye, [victim[0], 1, victim[1]])) assert.ok(full.hide.includes(sq));
+  }
+});
+
+test('turnTo：轉完之後雙方的臉朝著對方（主教的臉在側面）', () => {
+  const a = [0.5, 2.5], b = [-1.5, 0.5];
+  for (const [from, to] of [[a, b], [b, a]]) {
+    for (const type of 'pnbrqk') {
+      for (const home of [0, Math.PI, Math.PI * 0.3]) {
+        const by = turnTo(type, home, from, to), y = home + by;
+        const face = type === 'b' ? [Math.cos(y), -Math.sin(y)] : [Math.sin(y), Math.cos(y)];   // 繞 y 軸轉之後臉的方向 [x, z]
+        const d = [to[0] - from[0], to[1] - from[1]], len = Math.hypot(...d);
+        assert.ok(Math.abs(face[0] - d[0] / len) < 1e-9 && Math.abs(face[1] - d[1] / len) < 1e-9);
+        assert.ok(Math.abs(by) <= Math.PI + 1e-9);
+      }
+    }
   }
 });

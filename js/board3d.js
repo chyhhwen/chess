@@ -10,7 +10,7 @@
 // 動畫（參考預告片）：走子時貓跳到新的格子（拖曳放下的從手指放開的地方落下去），落地壓扁一下再彈回來；
 // 被吃掉的貓等對方落地時碎成小方塊飛散；平常每隔幾秒隨機一隻貓眨眼；
 // 點到棋子時牠會做自己的動作，拖曳時會掙扎、跟著手甩來甩去（act3d.js）。
-// 吃子的時候播過場（cine3d.js，可以用 cinematic 關掉）：攻擊方轉向對方、留在原地施法，一種棋子一種咒語（spell3d.js），
+// 吃子的時候播過場（cine3d.js，可以用 cinematic 關掉）：雙方轉成面對面，攻擊方留在原地施法，一種棋子一種咒語（spell3d.js），
 // 打中時慢動作＋震一下，被吃的貓照咒語做反應、消失，攻擊方才跳過去，鏡頭滑回原本的視角；
 // 過場中點一下棋盤（或按 Esc）跳過。過場中又來一步（對手、電腦很快就走了），等過場播完才跳。
 // 慢動作是讓「動畫時間」（#now）走得比真的時間慢：跳、碎片、施法都照動畫時間跑，所以一起變慢。
@@ -19,7 +19,7 @@
 import { PIECES_3D, PALETTES } from '../pieces/cats.js';
 import { voxelMesh, closedEyes, hideFace, voxelPoints, hexToRgb } from './voxel.js';
 import { ACT_PARTS, ACT_MS, ACT_BITS, ATTACK_MS, actPose, heldPose, attackPose } from './act3d.js';
-import { cinePlan, cineAt, cineShot, pickView, rateAt, CINE_FOV } from './cine3d.js';
+import { cinePlan, cineAt, cineShot, pickView, turnTo, rateAt, CINE_FOV } from './cine3d.js';
 import { SpellSound } from './sound3d.js';
 import { SPELLS, MAX_CUBES, flyMs, spellAt, victimPose } from './spell3d.js';
 
@@ -65,7 +65,7 @@ const SHARD_MS = 1100;
 const GRAVITY = 14;
 /** 做動作的棋子：本尊移到這一層（相機看不到，滑鼠還點得到），畫面上換成拆開的部位 */
 const HIDDEN_LAYER = 1;
-/** 過場時攻擊方轉向對方要多久（毫秒）；被吃的貓繞這個高度翻轉（身體中間） */
+/** 過場時雙方轉成面對面要多久（毫秒）；被吃的貓繞這個高度翻轉（身體中間） */
 const TURN_MS = 300;
 const WAIST = 0.5;
 /** 咒語照在旁邊棋子上的光多強；半透明的方塊多透明 */
@@ -82,8 +82,8 @@ const within = (v, [lo, hi]) => Math.max(lo, Math.min(hi, v));
 /** 棋子轉幾度：對方的面向玩家；我方（在下方的）背對玩家。主教的造型是側身，斜斜轉過去，才看得到背也看得到貓抓柱；騎士也斜一點，往前伸的前腳才不會被身體擋住 */
 const AWAY = { b: Math.PI * 0.3, n: Math.PI * 0.76 };
 const facing = (id, orientation) => (id[0] !== orientation ? 0 : AWAY[id[1]] ?? Math.PI);
-/** 棋子的正面在 rotation.y = 0 時朝哪（從 +z 往 +x 轉幾度）：主教是側身，臉朝 +x */
-const FRONT = { b: Math.PI / 2 };
+/** 從 start 開始轉，到 now 轉了多少（0 到 1） */
+const turnedAt = (now, start) => ease(within((now - start) / TURN_MS, [0, 1]));
 const ease = t => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2);
 
 let threeModule = null;
@@ -134,7 +134,7 @@ class Board3D {
   #observer;
   #clock = { real: performance.now(), virt: performance.now() };   // 動畫時間（慢動作時比真的時間走得慢），見 #now
   #cineOn = true;
-  #cines = [];            // 排好的吃子過場：{ type: 攻擊方是哪種棋子, plan, t0: 開始的動畫時間, from, victim: [x, z], ghost: 被吃的貓, turn: 牠本來轉幾度, view: 鏡頭在哪一側, hide: 擋到鏡頭的格子, cues: 還沒播的音效, skipped }
+  #cines = [];            // 排好的吃子過場：{ type: 攻擊方是哪種棋子, plan, t0: 開始的動畫時間, from, victim: [x, z], ghost: 被吃的貓, victimId, turn: 牠本來轉幾度, face: 再轉多少才面對攻擊方, view: 鏡頭在哪一側, hide: 擋到鏡頭的格子, cues: 還沒播的音效, skipped }
   #cineCam = false;       // 鏡頭現在是不是被過場拿走了
   #spell;                 // 魔法：{ solid, glass: InstancedMesh, light: 照亮旁邊的光 }
   #sound = new SpellSound();
@@ -444,7 +444,7 @@ class Board3D {
       if (u - at < LATE_MS) this.#sound.play(c.type, cue, ms);
     }
     this.#drawSpell(spellAt(c.type, c.plan, u, c.from, c.victim));
-    this.#poseVictim(c, victimPose(c.type, c.plan, u, c.from, c.victim));
+    this.#poseVictim(c, u, victimPose(c.type, c.plan, u, c.from, c.victim));
     const home = this.#home, cam = this.#camera, real = performance.now();
     const mix = (a, b) => a.map((v, i) => v + (b[i] - v) * blend);
     const eye = mix(home.eye, shot.eye), aim = mix(home.aim, shot.aim);
@@ -501,8 +501,10 @@ class Board3D {
   }
 
   /** 中了咒語的貓：繞著身體中間翻轉、縮放，染上咒語的光或燒焦 */
-  #poseVictim({ type, ghost, turn, victim }, { x, y, z, rx, ry, rz, s, glow, dark }) {
-    ghost.rotation.set(rx, turn + ry, rz);
+  #poseVictim({ type, plan, ghost, victimId, turn, face, victim }, u, { x, y, z, rx, ry, rz, s, glow, dark }) {
+    const turned = turnedAt(u, plan.windup - TURN_MS);
+    ghost.geometry = this.#geometry(victimId, { away: turned ? false : undefined });   // 轉過來就看得到臉了
+    ghost.rotation.set(rx, turn + face * turned + ry, rz);
     ghost.scale.setScalar(s);
     const waist = new this.#T.Vector3(0, WAIST * s, 0).applyEuler(ghost.rotation);
     ghost.position.set(victim[0] + x - waist.x, y + WAIST - waist.y, victim[1] + z - waist.z);
@@ -623,7 +625,7 @@ class Board3D {
   }
 
   /**
-   * 排好一次吃子過場（動畫時間 start 開始）：攻擊方在原地（拖曳放下的就在放開的地方）轉向對方、施法，
+   * 排好一次吃子過場（動畫時間 start 開始）：攻擊方在原地（拖曳放下的就在放開的地方）施法，雙方先轉成面對面，
    * 被吃的貓中招、消失之後才跳過去；鏡頭、魔法、被吃的貓由 #stepCine 照 cine3d.js 的時間表擺
    */
   #startCine([from, to, id], [victimSq, victimId], at, drop, start, orientation) {
@@ -634,18 +636,20 @@ class Board3D {
     const hop = Math.min(HOP_MAX_MS, HOP_MS + HOP_MS_PER_SQ * dist);
     const plan = cinePlan({ windup: ATTACK_MS[type], fly: flyMs(type, Math.hypot(...aim)), react: SPELLS[type].react, hop });
     // 施法：draw() 接著做出 to 那格的貓時會接上（#startAct）
-    this.#acts.set(to, { id, t0: start + plan.windup, bits: 0, ms: ATTACK_MS[type], pose: attackPose });
-    const home = facing(id, orientation), face = Math.atan2(...aim) - (FRONT[type] ?? 0) - home;
+    this.#acts.set(to, { id, t0: start + plan.windup, bits: 0, ms: ATTACK_MS[type], pose: attackPose, away: false });
+    const home = facing(id, orientation);
     this.#hops.set(to, {
       from: [origin[0], 0, origin[1]], to: land, t0: start + plan.hop, ms: hop,
       height: HOP_HEIGHT + 0.06 * dist + (type === 'n' ? 0.25 : 0),
-      turn: { home, by: Math.atan2(Math.sin(face), Math.cos(face)), t0: start + plan.windup - TURN_MS },   // 往比較近的那一邊轉
+      turn: { id, home, by: turnTo(type, home, origin, victim), t0: start + plan.windup - TURN_MS },
     });
     // 碎片從牠最後的位置飛出來
     const end = victimPose(type, plan, plan.fall, origin, victim), turn = facing(victimId, orientation);
-    const ghost = this.#burst(victimId, victim, start + plan.fall, turn, { shift: [end.x, end.y, end.z], size: end.s, ...SPELLS[type].shards });
+    const face = turnTo(victimId[1], turn, victim, origin);
+    const ghost = this.#burst(victimId, victim, start + plan.fall, turn + face, { shift: [end.x, end.y, end.z], size: end.s, ...SPELLS[type].shards });
     ghost.material = this.#material.clone();   // 要自己發光、變黑，不能跟別隻共用
     ghost.rotation.order = 'XZY';
+    ghost.rotation.y = turn;   // 過場開始前還是原本的方向
     const others = [...this.#prev.ids.keys()].filter(sq => sq !== to).map(sq => ({ sq, at: at.get(sq) }));
     const cues = [
       { at: plan.windup, cue: 'charge', ms: plan.cast - plan.windup },
@@ -654,7 +658,7 @@ class Board3D {
       { at: plan.fall, cue: 'vanish' },
       { at: plan.land, cue: 'land' },
     ];
-    this.#cines.push({ type, plan, t0: start, from: origin, victim, ghost, turn, ...pickView(origin, victim, others), cues, skipped: false });
+    this.#cines.push({ type, plan, t0: start, from: origin, victim, ghost, victimId, turn, face, ...pickView(origin, victim, others), cues, skipped: false });
   }
 
   /** 把跳到一半的棋子擺到現在的位置，落地後壓扁一下再彈回來；回傳還有沒有在動的 */
@@ -668,7 +672,11 @@ class Board3D {
         h.from[1] * (1 - e) + (h.y ?? 0) * e + h.height * 4 * t * (1 - t),
         h.from[2] + (h.to[1] - h.from[2]) * e,
       );
-      if (m && h.turn) m.rotation.y = h.turn.home + h.turn.by * ease(Math.min(1, Math.max(0, (now - h.turn.t0) / TURN_MS))) * (1 - e);
+      if (m && h.turn) {
+        const turned = turnedAt(now, h.turn.t0) * (1 - e);   // 跳過去的時候轉回來
+        m.rotation.y = h.turn.home + h.turn.by * turned;
+        m.geometry = this.#geometry(h.turn.id, { away: turned ? false : undefined });
+      }
       const u = (now - h.t0 - h.ms) / SQUASH_MS;   // 落地之後過了多久（0 到 1）
       const squash = u > 0 && u < 1 ? Math.sin(Math.PI * u) * SQUASH : 0;
       m?.scale.set(1 + squash * 0.6, 1 - squash, 1 + squash * 0.6);
@@ -722,7 +730,7 @@ class Board3D {
     const T = this.#T, type = act.id[1], dx = this.#centre(type);
     const body = new T.Group();
     act.parts = Object.entries(ACT_PARTS[type]).map(([name, { layers, pivot: [px, py] }]) => {
-      const geometry = [false, true].map(shut => this.#geometry(act.id, { shut, only: layers }));
+      const geometry = [false, true].map(shut => this.#geometry(act.id, { shut, only: layers, away: act.away }));
       const part = new T.Mesh(geometry[0], mesh.material);
       part.castShadow = part.receiveShadow = true;
       const joint = new T.Group();          // 轉動的中心在 pivot
