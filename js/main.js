@@ -257,7 +257,7 @@ $('#copy').addEventListener('click', async () => {
   copyTimer = setTimeout(() => { button.textContent = '複製連結'; }, 2000);
 });
 $('#share').addEventListener('click', () => {
-  navigator.share({ title: 'P2P 西洋棋', text: `來下一盤西洋棋！房間碼 ${roomCode}`, url: inviteLink(roomCode) })
+  navigator.share({ title: 'P2P 西洋棋2', text: `來下一盤西洋棋！房間碼 ${roomCode}`, url: inviteLink(roomCode) })
     .catch(() => {});   // 使用者關掉分享選單
 });
 $('#cancel-wait').addEventListener('click', toLobby);

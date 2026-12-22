@@ -1,10 +1,10 @@
-# P2P 西洋棋
+# P2P 西洋棋2
 
 部署在 GitHub Pages 上的雙人西洋棋，棋子是像素貓，也可以換成像素狗、自己調顏色。兩個瀏覽器用 WebRTC 直接連線對下，不需要遊戲伺服器。
 
-[![P2P 西洋棋預告片](trailer/poster.jpg)](trailer/chess-trailer.mp4)
+[![P2P 西洋棋2 預告片](trailer/poster.jpg)](trailer/chess-trailer.mp4)
 
-[▶ 看預告片](https://www.youtube.com/watch?v=0DHIGwvGSfo)（76 秒，有聲音）
+[▶ 看預告片](trailer/chess-trailer.mp4)（79 秒，有聲音）　[第一支預告片](https://www.youtube.com/watch?v=0DHIGwvGSfo)（YouTube）
 
 > **目前進度：里程碑 5（棋鐘）完成，里程碑 7（跟電腦下）進行中**。已經可以用房間碼或邀請連結連線對下，可以選時制；提和、悔棋、投降、再來一局、聊天送表情、匯出 PGN 都能用；重新整理、關掉分頁、網路斷掉都能接回同一盤。
 > 跟電腦下已經可以玩（三種強度，手機上也玩過）。2D 的走子動畫還沒做。
@@ -225,7 +225,8 @@ pieces/emotes.js    聊天表情（貓臉、狗臉）、三滴血的心的圖
 vendor/chess.js     chess.js 1.4.0，負責產生和驗證走法
 vendor/peerjs.min.js  PeerJS 1.5.5，負責配對和 WebRTC 連線
 vendor/onnxruntime-web/  onnxruntime-web 1.31.1（只有 WASM 版的三個檔），跑電腦的模型
-trailer/            預告片（720p）和封面圖；原始檔在 chess-zero 的 trailer/source/
+trailer/            預告片（720p）和封面圖
+trailer/source/     做預告片的程式（網站用不到）：用遊戲自己的棋子、動作、魔法一格一格算圖、配樂，用法寫在 render.mjs 開頭
 tools/              本機伺服器、棋子、裝飾和表情的預覽頁、電腦的速度頁、做鋼琴錄音檔的程式
 tests/              node --test 的測試
 ```
@@ -240,7 +241,8 @@ tests/              node --test 的測試
 |---|---|---|
 | 程式碼（`assets/`、`pieces/`、`trailer/`、`vendor/` 以外） | MIT | 見 [LICENSE](LICENSE) |
 | 棋子、裝飾、表情圖（`pieces/`）、預告片（`trailer/`） | PolyForm Noncommercial 1.0.0 | 從 [Yarncat](https://github.com/chyhhwen/Yarncat) 衍生，**不能商業使用**，見 [pieces/LICENSE](pieces/LICENSE) |
-| 鋼琴錄音（`assets/piano/`） | 沒有限制，可以用在任何專案 | 愛荷華大學電子音樂工作室的 [Musical Instrument Samples](https://theremin.music.uiowa.edu/MIS.html)，剪短、調整音量、轉成 MP3 |
+| 預告片的字幕（`trailer/source/glyphs.js`） | SIL Open Font License 1.1 | 從[俐方體 11 號](https://github.com/ACh-K/Cubic-11)描下來的點陣，見 [trailer/source/glyphs.LICENSE](trailer/source/glyphs.LICENSE) |
+| 鋼琴錄音（`assets/piano/`，預告片的配樂也是） | 沒有限制，可以用在任何專案 | 愛荷華大學電子音樂工作室的 [Musical Instrument Samples](https://theremin.music.uiowa.edu/MIS.html)，剪短、調整音量、轉成 MP3 |
 | chess.js（`vendor/chess.js`） | BSD-2-Clause | © Jeff Hlywa，見 [vendor/chess.js.LICENSE](vendor/chess.js.LICENSE) |
 | PeerJS（`vendor/peerjs.min.js`） | MIT | © Michelle Bu and Eric Zhang，見 [vendor/peerjs.LICENSE](vendor/peerjs.LICENSE) |
 

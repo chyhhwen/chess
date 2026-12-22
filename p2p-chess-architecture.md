@@ -1,4 +1,4 @@
-# P2P 西洋棋：架構文件
+# P2P 西洋棋2：架構文件
 
 部署在 GitHub Pages 的雙人線上西洋棋。不架後端，兩個瀏覽器透過 WebRTC 直連。
 
@@ -380,6 +380,9 @@
 │   ├── pieces.html     # 棋子、裝飾、表情預覽頁（貓、狗）
 │   ├── piano.mjs       # 從 Steinway-Sons-Model-B 素材做 assets/piano/（只能在 Windows 跑，平常不用）
 │   └── ai-bench.html   # 電腦的速度：下載進度、載入時間、一次評估幾毫秒、自己下 10 步
+├── trailer/
+│   ├── chess-trailer.mp4、poster.jpg  # 預告片（720p）和封面圖
+│   └── source/         # 做預告片的程式，網站用不到：render.mjs 開一個看不到的瀏覽器，一格一格算圖、配樂、包成 mp4。棋子、裝飾、魔法、心、結局都直接用遊戲的 js/，遊戲改了重算就跟著變
 └── tests/              # node --test：game.js、clock.js、protocol.js、session.js、storage.js、ai-encode.js、ai-engine.js、voxel.js、act3d.js、cine3d.js、spell3d.js、morph3d.js、finale3d.js、mood3d.js、piano.js、music.js、effects.js、look.js、team.js、棋子和表情資料
     └── fixtures/
         ├── encoding.jsonl  # chess-zero 匯出的編碼對照表（30 盤、4,980 個局面，2.0 MB）；Rust 的規則或編碼改了要重新產生
@@ -392,7 +395,7 @@
 - 重連也照這樣分：重試、逾時、心跳放在 `net.js`；HELLO 帶 token、`SYNC` 合併放在 `session.js`；什麼時候重試、存檔、接回由 `main.js` 決定
 - 之後若要從 PeerJS 換成 Trystero，只改 `net.js`（但要記得 Trystero 的房間可能進來第三人）
 
-**授權**：根目錄的 `LICENSE`（MIT）涵蓋程式碼；`pieces/` 從 Yarncat 衍生，沿用 PolyForm Noncommercial 1.0.0，另附授權檔。
+**授權**：根目錄的 `LICENSE`（MIT）涵蓋程式碼；`pieces/` 從 Yarncat 衍生，沿用 PolyForm Noncommercial 1.0.0，另附授權檔；`trailer/` 拍的是這些棋子，也一樣，只有字幕的點陣字（`trailer/source/glyphs.js`）沿用俐方體的 SIL OFL 1.1。
 
 **貓貓棋子**
 - 畫風沿用 Yarncat：每個棋子是一組 `[x, y, 寬, 高, 顏色]` 長方形。`parts` 先統一描黑邊再填色，拼起來像一整塊輪廓；`details` 不描邊
