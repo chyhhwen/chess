@@ -188,6 +188,7 @@ export class Board {
   /* ─── 滑鼠、觸控 ─── */
 
   #down(e) {
+    if (this.#view?.skip()) return e.preventDefault();   // 3D 吃子過場中：點一下是跳過
     if (this.#promo) return;
     // 3D：第二根手指放下來就是在縮放、平移，拿在手上的棋子放回去
     if (this.#view && e.pointerType === 'touch' && (this.#drag || this.#turn)) {
@@ -337,6 +338,7 @@ export class Board {
   /* ─── 鍵盤 ─── */
 
   #key(e) {
+    if (e.key === 'Escape' && this.#view?.skip()) return e.preventDefault();
     if (this.#promo) return;
     const moves = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] };
     if (e.key in moves) {

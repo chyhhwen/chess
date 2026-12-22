@@ -117,3 +117,58 @@ function fullPose(type, { whole, parts = {}, shut = false }) {
     shut,
   };
 }
+
+// 吃子過場（cine3d.js）裡，攻擊方衝過去之前先出的招：一種棋子一個，開頭、結尾都是原本的姿勢，接著就跳過去
+// - 士兵：壓低身體扭屁股，準備撲                - 騎士：往後仰、前腳在空中划，蓄力
+// - 主教：舉起爪子，用力往下一揮                - 城堡：貓縮進紙箱，箱子轟隆隆地抖（要撞過去了）
+// - 皇后：優雅地轉一圈，歪頭瞇眼                - 國王：皇冠彈起來，重重踩一下地
+
+/** 出招多久（毫秒） */
+export const ATTACK_MS = { p: 650, n: 700, b: 750, r: 800, q: 750, k: 750 };
+
+const ATTACKS = {
+  p(t) {
+    const low = hold(t, 0, 0.25, 0.75, 1);
+    return { whole: { rx: -0.12 * low, rz: 0.15 * sin(6 * PI * t) * bump(t, 0.15, 0.9), ...squash(0.2 * low) } };
+  },
+  n(t) {
+    const rear = hold(t, 0.1, 0.4, 0.8, 1), paddle = 2 * sin(10 * PI * t) * rear;
+    return {
+      whole: { rx: -0.35 * rear, y: 3 * bump(t, 0.1, 0.85) },
+      parts: { pawL: { y: 4 * rear, z: paddle }, pawR: { y: 4 * rear, z: -paddle } },
+    };
+  },
+  b(t) {
+    const swipe = bump(t, 0.55, 0.85);
+    return {
+      whole: { rz: 0.08 * bump(t, 0.5, 0.9) },
+      parts: { pawUp: { y: 5 * hold(t, 0.05, 0.35, 0.55, 0.7), rz: -0.6 * swipe }, pawDown: { y: -2 * swipe } },
+      shut: t > 0.55 && t < 0.78,
+    };
+  },
+  r(t) {
+    const down = hold(t, 0, 0.15, 0.85, 1), shake = bump(t, 0.1, 1);
+    return {
+      whole: { rz: 0.1 * sin(14 * PI * t) * shake, y: 2 * Math.abs(sin(7 * PI * t)) * shake },
+      parts: { cat: { sx: 1 - 0.45 * Math.min(1, down * 2.5), y: -9 * down } },
+    };
+  },
+  q(t) {
+    return {
+      whole: { ry: 2 * PI * smooth(span(t, 0, 0.6)), y: 3 * bump(t, 0, 0.6) },
+      parts: { head: { rz: 0.25 * hold(t, 0.6, 0.7, 0.9, 1) } },
+      shut: t > 0.62 && t < 0.85,
+    };
+  },
+  k(t) {
+    const stomp = bump(t, 0.6, 0.8);
+    return {
+      whole: squash(0.2 * stomp),
+      parts: { head: squash(0.12 * stomp), crown: { y: 10 * bump(t, 0, 0.55), ry: 2 * PI * smooth(span(t, 0, 0.55)) } },
+      shut: t > 0.6 && t < 0.8,
+    };
+  },
+};
+
+/** 棋子 type 出招到 t（0 到 1）時的姿勢，格式跟 actPose 一樣 */
+export const attackPose = (type, t) => fullPose(type, ATTACKS[type](t));

@@ -16,7 +16,7 @@ import { ChatView } from './chat.js';
 import { newRoomCode, parseRoomCode, hostPeerId } from './protocol.js';
 import { Session, GRACE_MS, ABANDON_MS } from './session.js';
 import { hostRoom, joinRoom, keepTrying } from './net.js';
-import { saveGame, loadGame, removeGame, listGames, getTab, setTab, clearTab, AUTO_RESUME_MS, getView, setView as saveView } from './storage.js';
+import { saveGame, loadGame, removeGame, listGames, getTab, setTab, clearTab, AUTO_RESUME_MS, getView, setView as saveView, getCinematic, setCinematic } from './storage.js';
 import { Ai, LEVELS } from './ai.js';
 import { createBoard3D } from './board3d.js';
 
@@ -269,6 +269,12 @@ $('#flip').addEventListener('click', () => {
 });
 $('#view').addEventListener('click', () => useView(view3d ? '2d' : '3d'));
 $('#reset-view').addEventListener('click', () => view3d?.resetView());
+$('#cine').addEventListener('click', () => {
+  const on = !getCinematic();
+  setCinematic(on);
+  if (view3d) view3d.cinematic = on;
+  renderViewButton();
+});
 $('#new').addEventListener('click', () => {
   if (localGame.v > 0 && !localGame.over && !confirm('放棄這一盤，開新局？')) return;
   newLocalGame(localGame.timeControl);
@@ -285,6 +291,7 @@ async function useView(view) {
     renderViewButton();
     try {
       view3d = await createBoard3D($('#board'));
+      view3d.cinematic = getCinematic();
       board.setView(view3d);
     } catch (err) {
       console.error(err);
@@ -306,6 +313,10 @@ function renderViewButton() {
   btn.disabled = view3dLoading;
   btn.textContent = view3dLoading ? '3D 載入中…' : view3d ? '2D 棋盤' : '3D 棋盤';
   $('#reset-view').hidden = !view3d;
+  const cine = $('#cine'), on = getCinematic();
+  cine.hidden = !view3d;
+  cine.setAttribute('aria-pressed', String(on));
+  cine.textContent = on ? '吃子過場：開' : '吃子過場：關';
 }
 
 if (getView() === '3d') useView('3d');

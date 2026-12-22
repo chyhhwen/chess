@@ -10,6 +10,8 @@ const PREFIX = 'p2pchess:';
 const TAB_KEY = `${PREFIX}tab`;
 /** 棋盤用 2D 還是 3D（每個瀏覽器記一次，不跟著棋局） */
 const VIEW_KEY = `${PREFIX}view`;
+/** 3D 吃子過場要不要播（每個瀏覽器記一次；沒存過是要播） */
+const CINE_KEY = `${PREFIX}cine`;
 const GAME_KEY = /^p2pchess:([A-Z0-9]{6}):(host|guest)$/;
 /** 存檔格式的版本：改到讀不懂舊存檔時加 1，舊的直接丟掉（只是多了欄位、舊存檔還能用就不用加） */
 const VERSION = 1;
@@ -134,5 +136,22 @@ export function setView(view) {
     store('localStorage')?.setItem(VIEW_KEY, view === '3d' ? '3d' : '2d');
   } catch {
     // 存不了：下次打開還是 2D
+  }
+}
+
+/** 3D 棋盤吃子時要不要播過場；沒存過、讀不到都是要播 */
+export function getCinematic() {
+  try {
+    return store('localStorage')?.getItem(CINE_KEY) !== 'off';
+  } catch {
+    return true;
+  }
+}
+
+export function setCinematic(on) {
+  try {
+    store('localStorage')?.setItem(CINE_KEY, on ? 'on' : 'off');
+  } catch {
+    // 存不了：下次打開還是會播
   }
 }

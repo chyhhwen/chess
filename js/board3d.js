@@ -10,11 +10,15 @@
 // 動畫（參考預告片）：走子時貓跳到新的格子（拖曳放下的從手指放開的地方落下去），落地壓扁一下再彈回來；
 // 被吃掉的貓等對方落地時碎成小方塊飛散；平常每隔幾秒隨機一隻貓眨眼；
 // 點到棋子時牠會做自己的動作，拖曳時會掙扎、跟著手甩來甩去（act3d.js）。
+// 吃子的時候播過場（cine3d.js，可以用 cinematic 關掉）：鏡頭低低地跟著攻擊方，出招、衝過去，撞上時慢動作＋震一下，再滑回原本的視角；
+// 過場中點一下棋盤（或按 Esc）跳過。過場中又來一步（對手、電腦很快就走了），等過場播完才跳。
+// 慢動作是讓「動畫時間」（#now）走得比真的時間慢：跳、碎片、出招都照動畫時間跑，所以一起變慢。
 // 只有動畫在跑的時候才一格一格重畫；系統設定「減少動態效果」時都不做。
 // three.js 很大（gzip 約 190 KB），切到 3D 才用 loadThree() 下載。
 import { PIECES_3D, PALETTES } from '../pieces/cats.js';
 import { voxelMesh, closedEyes, hideFace, voxelPoints, hexToRgb } from './voxel.js';
-import { ACT_PARTS, ACT_MS, ACT_BITS, actPose, heldPose } from './act3d.js';
+import { ACT_PARTS, ACT_MS, ACT_BITS, ATTACK_MS, actPose, heldPose, attackPose } from './act3d.js';
+import { cinePlan, cineAt, cineShot, rateAt, CINE_FOV } from './cine3d.js';
 
 /** 一個像素多大（一格是 1）：最寬的主教 26 個像素，比一格寬一點點（貓尾巴、貓抓柱會伸出去一點） */
 const VOXEL = 1 / 24;
@@ -58,6 +62,9 @@ const SHARD_MS = 1100;
 const GRAVITY = 14;
 /** 做動作的棋子：本尊移到這一層（相機看不到，滑鼠還點得到），畫面上換成拆開的部位 */
 const HIDDEN_LAYER = 1;
+/** 過場時攻擊方衝過去比平常跳一格慢幾倍、多跳多高 */
+const LUNGE_SLOW = 1.4;
+const LUNGE_HEIGHT = 0.15;
 
 const reducedMotion = () => !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 const clamp = (v, max) => Math.max(-max, Math.min(max, v));
@@ -113,6 +120,12 @@ class Board3D {
   #effects;               // 被吃掉的貓（等對方落地）和碎片
   #bursts = [];           // { at: 何時碎、ghost: 還沒碎前的貓、shards: InstancedMesh、parts: [...] }
   #observer;
+  #clock = { real: performance.now(), virt: performance.now() };   // 動畫時間（慢動作時比真的時間走得慢），見 #now
+  #cineOn = true;
+  #cines = [];            // 排好的吃子過場：{ plan, t0: 開始的動畫時間, from, land, victim: [x, z], skipped }
+  #cineCam = false;       // 鏡頭現在是不是被過場拿走了
+  #home = null;           // 玩家的視角：{ eye: [x, y, z], aim: [x, y, z] }（#fit 算的）
+  #bars;                  // 過場的上下黑邊
   #onFocus = () => this.#cells.length && this.#paint(this.#cells);
 
   constructor(T, wrap) {
@@ -128,6 +141,13 @@ class Board3D {
     renderer.domElement.setAttribute('aria-hidden', 'true');
     renderer.domElement.addEventListener('webglcontextrestored', () => this.#request());
     wrap.prepend(renderer.domElement);
+    this.#bars = ['top', 'bottom'].map(side => {
+      const bar = document.createElement('div');
+      bar.className = `cine-bar ${side}`;
+      bar.setAttribute('aria-hidden', 'true');
+      return bar;
+    });
+    renderer.domElement.after(...this.#bars);
     this.#renderer = renderer;
 
     const scene = new T.Scene();
@@ -261,8 +281,29 @@ class Board3D {
     const mesh = this.#meshes.find(m => m.userData.sq === sq);
     const piece = this.#cells.find(c => c.sq === sq)?.piece;
     if (!mesh || !piece || reducedMotion() || this.#acts.has(sq) || this.#hops.has(sq)) return;
-    this.#startAct(sq, { id: piece.color + piece.type, t0: performance.now(), bits: 0 }, mesh);
+    this.#startAct(sq, { id: piece.color + piece.type, t0: this.#now(), bits: 0 }, mesh);
     this.#request();
+  }
+
+  /** 吃子要不要播過場；關掉時正在播的直接跳過 */
+  get cinematic() {
+    return this.#cineOn;
+  }
+
+  set cinematic(on) {
+    this.#cineOn = !!on;
+    if (!on) this.skip();
+  }
+
+  /** 跳過正在播的過場：直接到撞上的那一下（碎片照常飛），鏡頭馬上回來。有跳過才回傳 true（那一下點擊就不算數） */
+  skip() {
+    const now = this.#now();
+    const c = this.#cines.find(x => !x.skipped && x.t0 <= now && now < x.t0 + x.plan.end);
+    if (!c) return false;
+    c.skipped = true;
+    this.#clock.virt = Math.max(now, c.t0 + c.plan.impact);
+    this.#request();
+    return true;
   }
 
   /** 視角跟著手指轉：往右拖棋盤就往右轉，往下拖就更從上面看 */
@@ -318,9 +359,56 @@ class Board3D {
     this.#texture.dispose();
     this.#renderer.dispose();
     this.#renderer.domElement.remove();
+    for (const bar of this.#bars) bar.remove();
   }
 
   /* ─── 內部 ─── */
+
+  /** 動畫時間（毫秒）：平常跟 performance.now() 一起走，過場慢動作的時候走得比較慢 */
+  #now() {
+    const real = performance.now(), c = this.#clock;
+    const live = this.#cines.find(x => !x.skipped && x.t0 <= c.virt && c.virt < x.t0 + x.plan.end);
+    c.virt += (real - c.real) * (live ? rateAt(live.plan, c.virt - live.t0) : 1);
+    c.real = real;
+    return c.virt;
+  }
+
+  /** 過場排到什麼時候（動畫時間）：新的一步等到這之後才開始跳 */
+  #busyUntil(now) {
+    return Math.max(now, ...this.#cines.map(c => c.t0 + (c.skipped ? c.plan.impact : c.plan.end)));
+  }
+
+  /** 吃子過場的鏡頭、黑邊；回傳還有沒有過場（包括排著還沒開始的） */
+  #stepCine(now) {
+    this.#cines = this.#cines.filter(c => !c.skipped && now < c.t0 + c.plan.end);
+    const c = this.#cines.find(x => x.t0 <= now);
+    if (!c) {
+      if (this.#cineCam) {
+        this.#cineCam = false;
+        this.#setBars(0);
+        this.#fit();
+      }
+      return this.#cines.length > 0;
+    }
+    const { blend, bars, push, shake } = cineAt(c.plan, now - c.t0);
+    const shot = cineShot(c.from, c.land, c.victim, push);
+    const home = this.#home, cam = this.#camera, real = performance.now();
+    const mix = (a, b) => a.map((v, i) => v + (b[i] - v) * blend);
+    const eye = mix(home.eye, shot.eye), aim = mix(home.aim, shot.aim);
+    const wobble = [0.071, 0.093, 0.057].map((f, i) => Math.sin(real * f + i * 1.7) * shake);   // 震動用真的時間：慢動作時也是很快的抖
+    cam.fov = FOV + (CINE_FOV - FOV) * blend;
+    cam.updateProjectionMatrix();
+    cam.position.set(eye[0] + wobble[0], eye[1] + wobble[1], eye[2] + wobble[2]);
+    cam.lookAt(aim[0] + wobble[0] * 0.5, aim[1] + wobble[1] * 0.5, aim[2] + wobble[2] * 0.5);
+    cam.updateMatrixWorld();
+    this.#setBars(bars);
+    this.#cineCam = true;
+    return true;
+  }
+
+  #setBars(u) {
+    for (const bar of this.#bars) bar.style.transform = `scaleY(${u})`;
+  }
 
   /** 相機是不是轉到對手那一邊了（看得到我方的正面） */
   #inFront() {
@@ -391,36 +479,62 @@ class Board3D {
       moves.push([gone[i][0], to, id]);
       gone.splice(i, 1);
     }
-    const now = performance.now();
+    const now = this.#now();
     // 拿起來又放回去：從放開的地方落回原來那格（還選著的話停在選取的高度）
     if (drop && !moves.length && ids.has(drop.from) && ids.get(drop.from) === prev.ids.get(drop.from)) {
       const y = cells.find(c => c.sq === drop.from).cls.includes('selected') ? PICKED : 0;
       this.#hops.set(drop.from, { from: [drop.at[0], LIFT, drop.at[1]], to: at.get(drop.from), y, t0: now, ms: DROP_MS, height: 0 });
     }
     if (!moves.length || moves.length > 2) return;
+    // 過場還在播（或排著）：這一步等播完才開始跳
+    const start = this.#busyUntil(now);
+    const hopMs = dist => Math.min(HOP_MAX_MS, HOP_MS + HOP_MS_PER_SQ * dist);
     // 剩下沒對上的、而且是對方顏色的，就是被吃掉的（吃過路兵也是）：等走的那顆落地再碎掉
     const mover = moves[0][2][0];
-    for (const [sq, id] of gone) {
-      if (id[0] === mover) continue;
+    const captured = gone.filter(([, id]) => id[0] !== mover);
+    if (captured.length === 1 && moves.length === 1 && this.#cineOn && this.#home && !document.hidden) {
+      return this.#startCine(moves[0], captured[0], at, drop, start, orientation);
+    }
+    for (const [sq, id] of captured) {
       const to = moves.find(([, t]) => t === sq) ?? moves[0];
       const [fx, fz] = at.get(to[0]), [tx, tz] = at.get(to[1]);
-      const land = drop?.from === to[0] ? DROP_MS : Math.min(HOP_MAX_MS, HOP_MS + HOP_MS_PER_SQ * Math.hypot(tx - fx, tz - fz));
-      this.#burst(id, at.get(sq), now + land, facing(id, orientation));
+      const land = drop?.from === to[0] ? DROP_MS : hopMs(Math.hypot(tx - fx, tz - fz));
+      this.#burst(id, at.get(sq), start + land, facing(id, orientation));
     }
     for (const [from, to, id] of moves) {
       const [fx, fz] = at.get(from), [tx, tz] = at.get(to);
       if (drop?.from === from) {
-        this.#hops.set(to, { from: [drop.at[0], LIFT, drop.at[1]], to: [tx, tz], t0: now, ms: DROP_MS, height: 0 });
+        this.#hops.set(to, { from: [drop.at[0], LIFT, drop.at[1]], to: [tx, tz], t0: start, ms: DROP_MS, height: 0 });
         continue;
       }
       const dist = Math.hypot(tx - fx, tz - fz);
       const knight = id[1] === 'n';
       this.#hops.set(to, {
-        from: [fx, 0, fz], to: [tx, tz], t0: now,
-        ms: Math.min(HOP_MAX_MS, HOP_MS + HOP_MS_PER_SQ * dist),
+        from: [fx, 0, fz], to: [tx, tz], t0: start,
+        ms: hopMs(dist),
         height: HOP_HEIGHT + 0.06 * dist + (knight ? 0.25 : 0),   // 騎士跳得特別高
       });
     }
+  }
+
+  /**
+   * 排好一次吃子過場（動畫時間 start 開始）：攻擊方在原地（拖曳放下的就在放開的地方）出招、衝過去，
+   * 撞上時被吃的貓碎掉；鏡頭由 #stepCine 照 cine3d.js 的時間表擺
+   */
+  #startCine([from, to, id], [victimSq, victimId], at, drop, start, orientation) {
+    const type = id[1];
+    const origin = drop?.from === from ? drop.at : at.get(from), land = at.get(to), victim = at.get(victimSq);
+    const dist = Math.hypot(land[0] - origin[0], land[1] - origin[1]);
+    const lunge = Math.min(HOP_MAX_MS, HOP_MS + HOP_MS_PER_SQ * dist) * LUNGE_SLOW;
+    const plan = cinePlan(ATTACK_MS[type], lunge);
+    this.#cines.push({ plan, t0: start, from: origin, land, victim, skipped: false });
+    // 出招：draw() 接著做出 to 那格的貓時會接上（#startAct）
+    this.#acts.set(to, { id, t0: start + plan.windup, bits: 0, ms: ATTACK_MS[type], pose: attackPose });
+    this.#hops.set(to, {
+      from: [origin[0], 0, origin[1]], to: land, t0: start + plan.lunge, ms: lunge,
+      height: HOP_HEIGHT + LUNGE_HEIGHT + 0.06 * dist + (type === 'n' ? 0.25 : 0),
+    });
+    this.#burst(victimId, victim, start + plan.impact, facing(victimId, orientation));
   }
 
   /** 把跳到一半的棋子擺到現在的位置，落地後壓扁一下再彈回來；回傳還有沒有在動的 */
@@ -502,12 +616,12 @@ class Board3D {
   #startAct(sq, act, mesh) {
     this.#split(act, mesh);
     this.#acts.set(sq, act);
-    this.#poseAct(act, performance.now());
+    this.#poseAct(act, this.#now());
   }
 
   /** 開始（或重畫之後接著）被拿著的動畫 */
   #hold(held, mesh) {
-    const now = performance.now(), { x, z } = mesh.position;
+    const now = this.#now(), { x, z } = mesh.position;
     held.t0 ??= now;
     held.last ??= now;
     held.at ??= [x, z];
@@ -547,8 +661,8 @@ class Board3D {
 
   #poseAct(act, now) {
     const type = act.id[1];
-    const t = Math.min(1, Math.max(0, (now - act.t0) / ACT_MS[type]));
-    this.#applyPose(act, actPose(type, t));
+    const t = Math.min(1, Math.max(0, (now - act.t0) / (act.ms ?? ACT_MS[type])));
+    this.#applyPose(act, (act.pose ?? actPose)(type, t));   // 過場的出招有自己的 pose、ms
     return t;
   }
 
@@ -569,7 +683,7 @@ class Board3D {
   #stepActs(now) {
     for (const [sq, act] of this.#acts) {
       const t = this.#poseAct(act, now);
-      const bits = ACT_BITS[act.id[1]];
+      const bits = act.pose ? [] : ACT_BITS[act.id[1]];
       while (act.bits < bits.length && bits[act.bits].at <= t) this.#sprinkle(act, bits[act.bits++], now);
       if (t < 1) continue;
       act.mesh.remove(act.body);
@@ -739,6 +853,7 @@ class Board3D {
       cam.lookAt(x, 0, z);
       cam.updateMatrixWorld();
     };
+    cam.fov = FOV;   // 過場會改視角，算玩家的視角時換回來
     cam.updateProjectionMatrix();
     const pts = [];
     for (const x of [-4.35, 4.35]) {
@@ -776,18 +891,21 @@ class Board3D {
       d = nearest(tz);
     }
     this.#distance = d / zoom;
-    aim(this.#distance, sx * tz + pan[0], sz * tz + pan[1]);
+    const target = [sx * tz + pan[0], 0, sz * tz + pan[1]];
+    aim(this.#distance, target[0], target[2]);
+    this.#home = { eye: cam.position.toArray(), aim: target };
   }
 
   #request() {
     if (this.#frame) return;
     this.#frame = requestAnimationFrame(() => {
       this.#frame = 0;
-      const now = performance.now();
+      const now = this.#now();
       const hopping = this.#stepHops(now);
       const holding = this.#stepHeld(now);
       const acting = this.#stepActs(now);   // 先做動作再算碎片：這一格剛撒的才畫得到
-      const moving = this.#stepBursts(now) || hopping || acting || holding;
+      const filming = this.#stepCine(now);
+      const moving = this.#stepBursts(now) || hopping || acting || holding || filming;
       this.#renderer.render(this.#scene, this.#camera);
       if (moving) this.#request();
     });
