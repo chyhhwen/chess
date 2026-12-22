@@ -374,7 +374,7 @@
 │   ├── onnxruntime-web/  # 1.31.1 的 ort.wasm.min.mjs、ort-wasm-simd-threaded.mjs／.wasm，原封不動
 │   └── onnxruntime-web.LICENSE  # MIT
 ├── ai/
-│   └── net_0003.onnx、net_0010.onnx、net_0125.onnx  # 弱、中、強：chess-zero 同一次訓練不同時期的 10 × 128 網路（float32，各 12.9 MB）
+│   └── net_0003.onnx、net_0010.onnx、net_0158.onnx  # 弱、中、強：chess-zero 同一次訓練不同時期的 10 × 128 網路（float32，各 12.9 MB）
 ├── tools/
 │   ├── serve.mjs       # 本機開發用的靜態伺服器（只聽 127.0.0.1）
 │   ├── pieces.html     # 棋子、裝飾、表情預覽頁（貓、狗）
@@ -538,14 +538,16 @@
 7. **跟電腦下**（進行中）：模型由 chess-zero 訓練，這裡只負責在瀏覽器裡跑
    - 已完成：`js/ai-encode.js`（盤面編碼、走法編號）和 `tests/ai-encode.test.js`：用 `Game` 重播 chess-zero 匯出的 30 盤，4,980 個局面的編碼、108,989 個走法編號逐一比對。`Game` 多了唯讀的 `repeats`（重複平面要用）
    - 合法走法的集合不在這裡比：chess-zero 的 `tools/crosscheck.mjs` 已經拿 `game.js` 逐步比過
+   - 已完成（2026-12-22）：「強」從 `net_0125` 換成 `net_0158`（訓練 84 小時），照網站的走法規則對下 1,000 盤得分 56.5%。
+     網路一樣大，下載量和速度不變
    - 已完成（2026-12-19）：「強」從 `net_0085` 換成 `net_0125`（訓練 67 小時），照網站的走法規則對下 400 盤得分 68.5%。
      網路一樣大，下載量和速度不變。手機上玩過、走得很快（沒量毫秒數）
    - 已完成（2026-12-18）：三種強度。`ai.js` 的 `LEVELS` 記每一級的模型和 `temperature`，`new Ai({ level, onProgress })`；
      大廳的「跟電腦下」卡片多一排「強度」（預設中），對局時標題顯示「跟電腦下・中」。選到哪一級才下載那個模型
-     - 弱 `net_0003`、`temperature` 1；中 `net_0010`；強 `net_0125`（都不搜尋、有一步殺就殺）
-     - 照網站的走法規則對下（chess-zero 的 `tools/levels.py`，每對 400 盤）：強對中 97.0%、中對弱 98.4%、
+     - 弱 `net_0003`、`temperature` 1；中 `net_0010`；強 `net_0158`（都不搜尋、有一步殺就殺）
+     - 照網站的走法規則對下（chess-zero 的 `tools/levels.py`，每對 400 盤）：強對中 98.6%、中對弱 98.4%、
        弱對「只算子力、看 1 層」85.5%。對真人的強度沒量過
-     - `tests/ai-engine.test.js` 三個模型都跟 PyTorch 比：logit 最大差 2.6e-5，第一名走法各 200 個全一致
+     - `tests/ai-engine.test.js` 三個模型都跟 PyTorch 比：logit 最大差 2.5e-5，第一名走法各 200 個全一致
    - 已完成（2026-12-17）：跟電腦下可以玩，模型是 chess-zero 的 `net_0085`（10 × 128，4070 訓練 47 小時）
      - `js/ai-engine.js`：onnxruntime-web（WASM、單執行緒）跑網路，只取合法走法再 softmax。不搜尋；有一步殺就殺
        （網路本身認得一步殺的約六成）。`temperature` 0 走機率最高的，大於 0 照機率抽，留給之後做弱一點的對手
@@ -578,4 +580,4 @@
      WASM 和模型各只下載一次
    - 還沒做：
      - 搜尋：要不要做、搜幾次。要做的話先在手機上開 `tools/ai-bench.html` 量一次評估幾毫秒
-     - 中、強的開局都一樣：走機率最高的那步，強（`net_0125`）執白每盤都下 1.d4（78.2%）（弱是用抽的，會變）
+     - 中、強的開局都一樣：走機率最高的那步，強（`net_0158`）執白每盤都下 1.e4（99.9%）（弱是用抽的，會變）
