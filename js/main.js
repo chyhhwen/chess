@@ -13,7 +13,7 @@ import { symbolSheet, standaloneSvg, iconSheet } from './sprite.js';
 import { PIECES, PALETTES } from '../pieces/cats.js';
 import { EMOTES, EMOTE_PALETTES, EMOTE_BOX, HEART, HEART_PALETTE, HEART_BOX } from '../pieces/emotes.js';
 import { ChatView } from './chat.js';
-import { VARIANTS, newRoomCode, parseRoomCode, hostPeerId } from './protocol.js';
+import { newRoomCode, parseRoomCode, hostPeerId } from './protocol.js';
 import { Session, GRACE_MS, ABANDON_MS } from './session.js';
 import { hostRoom, joinRoom, keepTrying } from './net.js';
 import { saveGame, loadGame, removeGame, listGames, getTab, setTab, clearTab, AUTO_RESUME_MS, getView, setView as saveView, getCinematic, setCinematic, getMusic, setMusic, getSound, setSound } from './storage.js';
@@ -27,8 +27,7 @@ const REJOIN_TIMEOUT = 10000;
 /** 棋鐘在跑的時候，隔這麼久把剩下的時間存一次（棋局有變、切到背景、關分頁時另外會存） */
 const CLOCK_SAVE_MS = 5000;
 
-/** 玩法（規則在 game.js）：名稱、大廳和等待畫面的說明 */
-const VARIANT_NAMES = { standard: '一般', hearts: '三滴血' };
+/** 三滴血的規則說明（規則在 game.js）：大廳的卡片、等待畫面用 */
 const HEARTS_NOTE = '國王有三顆心，被將軍一次少一顆，三顆都沒了就輸。將死照樣算贏。';
 
 /** 本機對下的結果（用白方、黑方稱呼）；g 是那盤棋，三滴血有些結果的理由不一樣 */
@@ -157,35 +156,49 @@ const chat = new ChatView({
 
 /* ─── 大廳 ─── */
 
-for (const id of ['create-time', 'local-time']) {
+for (const id of ['create-time', 'local-time', 'hearts-time']) {
   $(`#${id}`).insertAdjacentHTML('beforeend', TIME_CONTROLS.map((tc, i) =>
     `<label><input type="radio" name="${id}" value="${i}"${i === 0 ? ' checked' : ''}><span>${timeControlName(tc)}</span></label>`).join(''));
 }
-$('#ai-level').insertAdjacentHTML('beforeend', LEVELS.map(l =>
-  `<label><input type="radio" name="ai-level" value="${l.id}"${l.id === 'medium' ? ' checked' : ''}><span>${l.name}</span></label>`).join(''));
+for (const id of ['ai-level', 'hearts-level']) {
+  $(`#${id}`).insertAdjacentHTML('beforeend', LEVELS.map(l =>
+    `<label><input type="radio" name="${id}" value="${l.id}"${l.id === 'medium' ? ' checked' : ''}><span>${l.name}</span></label>`).join(''));
+}
 const picked = name => $(`input[name="${name}"]:checked`).value;
 const pickedTime = id => TIME_CONTROLS[picked(id)];
-for (const id of ['create-variant', 'local-variant', 'ai-variant']) {
-  const field = $(`#${id}`);
-  field.insertAdjacentHTML('beforeend', VARIANTS.map((v, i) =>
-    `<label><input type="radio" name="${id}" value="${v}"${i === 0 ? ' checked' : ''}><span>${VARIANT_NAMES[v]}</span></label>`).join(''));
-  const note = document.createElement('p');   // 選了三滴血才出現的說明
-  note.className = 'variant-note';
-  note.textContent = HEARTS_NOTE + (id === 'ai-variant' ? '電腦沒學過這個玩法，只會守自己的最後一顆心、搶你的最後一顆。' : '');
-  const toggle = () => { note.hidden = picked(id) !== 'hearts'; };
-  toggle();
-  field.after(note);
-  field.addEventListener('change', toggle);
+/** 卡片上選的電腦（startLocal 的 computer）：colorName 那排是你執的顏色，levelName 那排是強度 */
+const pickedComputer = (colorName, levelName) => {
+  const pick = picked(colorName);
+  const me = pick === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : pick;
+  return { color: opposite(me), level: LEVELS.find(l => l.id === picked(levelName)) };
+};
+
+$('#create').addEventListener('click', () => createRoom(picked('color'), pickedTime('create-time'), 'standard'));
+$('#local').addEventListener('click', () => startLocal(pickedTime('local-time'), 'standard'));
+$('#vs-ai').addEventListener('click', () => startLocal(null, 'standard', pickedComputer('ai-color', 'ai-level')));
+
+// 三滴血自己一張卡片，連線、本機、跟電腦下都從這裡開（加入的人照樣用「加入房間」）
+$('#hearts-rules').textContent = HEARTS_NOTE;
+$('#hearts-mode').addEventListener('change', renderHeartsCard);
+$('#hearts-start').addEventListener('click', () => {
+  const how = picked('hearts-mode');
+  if (how === 'online') createRoom(picked('hearts-color'), pickedTime('hearts-time'), 'hearts');
+  else if (how === 'local') startLocal(pickedTime('hearts-time'), 'hearts');
+  else startLocal(null, 'hearts', pickedComputer('hearts-color', 'hearts-level'));
+});
+renderHeartsCard();
+addEventListener('pageshow', renderHeartsCard);   // 按上一頁回來時，瀏覽器這時才還原好單選鈕，而且沒有 change 事件
+
+/** 三滴血的卡片：只露出選的那種對局方式用得到的選項 */
+function renderHeartsCard() {
+  const how = picked('hearts-mode');
+  $('#hearts-ai-note').hidden = how !== 'ai';
+  $('#hearts-level').hidden = how !== 'ai';
+  $('#hearts-color').hidden = how === 'local';
+  $('#hearts-time').hidden = how === 'ai';   // 跟電腦下不計時
+  $('#hearts-start').textContent = how === 'online' ? '建立房間' : '開始';
 }
 
-$('#create').addEventListener('click', () => createRoom(picked('color'), pickedTime('create-time'), picked('create-variant')));
-$('#local').addEventListener('click', () => startLocal(pickedTime('local-time'), picked('local-variant')));
-$('#vs-ai').addEventListener('click', () => {
-  const pick = picked('ai-color');   // 你執的顏色
-  const me = pick === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : pick;
-  const level = LEVELS.find(l => l.id === picked('ai-level'));
-  startLocal(null, picked('ai-variant'), { color: opposite(me), level });
-});
 $('#join-form').addEventListener('submit', e => {
   e.preventDefault();
   const input = $('#join-code');

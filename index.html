@@ -46,9 +46,6 @@
       <fieldset class="seg" id="create-time">
         <legend>時制（分鐘＋每步加秒）</legend>
       </fieldset>
-      <fieldset class="seg" id="create-variant">
-        <legend>玩法</legend>
-      </fieldset>
       <button type="button" class="btn primary" id="create">建立房間</button>
     </section>
     <form class="card" id="join-form" aria-labelledby="join-title" novalidate>
@@ -65,9 +62,6 @@
       <fieldset class="seg" id="local-time">
         <legend>時制（分鐘＋每步加秒）</legend>
       </fieldset>
-      <fieldset class="seg" id="local-variant">
-        <legend>玩法</legend>
-      </fieldset>
       <button type="button" class="btn" id="local">開始</button>
     </section>
     <section class="card" aria-labelledby="ai-title">
@@ -82,10 +76,31 @@
         <label><input type="radio" name="ai-color" value="w"><span>白方</span></label>
         <label><input type="radio" name="ai-color" value="b"><span>黑方</span></label>
       </fieldset>
-      <fieldset class="seg" id="ai-variant">
-        <legend>玩法</legend>
-      </fieldset>
       <button type="button" class="btn" id="vs-ai">開始</button>
+    </section>
+    <section class="card" aria-labelledby="hearts-title">
+      <h2 id="hearts-title">三滴血</h2>
+      <p id="hearts-rules"></p>
+      <fieldset class="seg" id="hearts-mode">
+        <legend>對局方式</legend>
+        <label><input type="radio" name="hearts-mode" value="online" checked><span>連線對下</span></label>
+        <label><input type="radio" name="hearts-mode" value="local"><span>本機對下</span></label>
+        <label><input type="radio" name="hearts-mode" value="ai"><span>跟電腦下</span></label>
+      </fieldset>
+      <p class="seg-note" id="hearts-ai-note" hidden>電腦沒學過這個玩法，只會守自己的最後一顆心、搶你的最後一顆。</p>
+      <fieldset class="seg" id="hearts-level" hidden>
+        <legend>強度</legend>
+      </fieldset>
+      <fieldset class="seg" id="hearts-color">
+        <legend>你執</legend>
+        <label><input type="radio" name="hearts-color" value="random" checked><span>隨機</span></label>
+        <label><input type="radio" name="hearts-color" value="w"><span>白方</span></label>
+        <label><input type="radio" name="hearts-color" value="b"><span>黑方</span></label>
+      </fieldset>
+      <fieldset class="seg" id="hearts-time">
+        <legend>時制（分鐘＋每步加秒）</legend>
+      </fieldset>
+      <button type="button" class="btn" id="hearts-start">建立房間</button>
     </section>
   </div>
 </main>
