@@ -90,8 +90,8 @@ const FACES = [
   { n: [0, 0, -1], c: [[1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 1, 0]] },
 ];
 
-/** 臉的顏色：眼睛、鼻子和耳朵裡面、腮紅 */
-const FACE_CODES = new Set(['G', 'E', 'P', 'B']);
+/** 臉的顏色：眼睛、鼻子和耳朵裡面、腮紅、狗的黑鼻子和舌頭 */
+const FACE_CODES = new Set(['G', 'E', 'P', 'B', 'N', 'Tg']);
 
 /** #rrggbb → [r, g, b]（0 到 1，sRGB） */
 export function hexToRgb(hex) {

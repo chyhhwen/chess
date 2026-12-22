@@ -5,6 +5,7 @@ import {
   parseMessage, eventToMessage, messageToEvent, cleanEvent, isTimeControl, MAX_EVENTS,
 } from '../js/protocol.js';
 import { TIME_CONTROLS } from '../js/clock.js';
+import { DEFAULT_LOOK } from '../js/look.js';
 
 const bytes = (...values) => {
   let i = 0;
@@ -64,8 +65,19 @@ test('訊息驗證：版本不同的 HELLO 只取版本號，才能提示重新�
   assert.deepEqual(parseMessage(JSON.stringify({ type: 'HELLO', proto: PROTO + 1, whatever: [1, 2] })), { type: 'HELLO', proto: PROTO + 1 });
   assert.deepEqual(
     parseMessage(JSON.stringify({ type: 'HELLO', proto: PROTO, app: '0.2.0', peerId: 'abc-123' })),
-    { type: 'HELLO', proto: PROTO, app: '0.2.0', peerId: 'abc-123' },
+    { type: 'HELLO', proto: PROTO, app: '0.2.0', peerId: 'abc-123', look: null },
   );
+});
+
+test('訊息驗證：HELLO 的造型只留認得的欄位；看不懂的當作沒有，不會整則不收', () => {
+  const hello = look => parseMessage(JSON.stringify({ type: 'HELLO', proto: PROTO, app: '0.7.0', peerId: 'abc-123', look }));
+  const mine = { ...DEFAULT_LOOK, pet: 'dog', fur: '#ff88cc' };
+  assert.deepEqual(hello({ ...mine, extra: '<img>' }).look, mine);
+  for (const bad of [undefined, null, 'dog', { ...mine, pet: 'dragon' }, { ...mine, fur: '#fff" onload="alert(1)' }]) {
+    const msg = hello(bad);
+    assert.equal(msg.peerId, 'abc-123');
+    assert.equal(msg.look, null);
+  }
 });
 
 test('訊息驗證：時制只留 initial、increment', () => {

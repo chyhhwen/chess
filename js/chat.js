@@ -11,7 +11,7 @@ const BUBBLE_MS = 4000;
 const MAX_ITEMS = 200;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
-/** 表情圖：<svg><use href="#emote-{顏色}{代號}"></svg>。圖庫由 main.js 用 sprite.iconSheet 放進頁面 */
+/** 表情圖：<svg><use href="#emote-{顏色}{代號}"></svg>。圖庫（team.js 的 teamSheet）由 main.js 放進頁面 */
 export function emoteIcon(color, emote) {
   const svg = document.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('class', 'emote');
@@ -20,6 +20,17 @@ export function emoteIcon(color, emote) {
   const use = document.createElementNS(SVG_NS, 'use');
   use.setAttribute('href', `#emote-${color}${emote}`);
   svg.append(use);
+  return svg;
+}
+
+/**
+ * 送出去的表情：把現在的圖複製一份，不用 <use>。各人帶各人的隊伍，再來一局換顏色之後，
+ * 圖庫裡同一個 id 會變成另一個人的寵物，已經送出的不能跟著變臉
+ */
+function sentEmote({ color, emote }) {
+  const svg = emoteIcon(color, emote), symbol = document.getElementById(`emote-${color}${emote}`);
+  for (const name of ['viewBox', 'shape-rendering']) svg.setAttribute(name, symbol.getAttribute(name));
+  svg.replaceChildren(...symbol.cloneNode(true).childNodes);
   return svg;
 }
 
@@ -110,7 +121,7 @@ export class ChatView {
   #bubble(el, m) {
     if (!el) return;
     clearTimeout(this.#bubbles.get(el));
-    el.replaceChildren(m.emote ? emoteIcon(m.color, m.emote) : document.createTextNode(m.text));
+    el.replaceChildren(m.emote ? sentEmote(m) : document.createTextNode(m.text));
     el.classList.toggle('has-emote', !!m.emote);
     el.title = m.text ?? '';
     el.hidden = false;
@@ -130,7 +141,7 @@ function item(m) {
   li.append(who);
   if (m.emote) {
     li.classList.add('emote-msg');
-    li.append(emoteIcon(m.color, m.emote));
+    li.append(sentEmote(m));
   } else {
     li.append(document.createTextNode(m.text));
   }
@@ -140,6 +151,6 @@ function item(m) {
 function placeholder() {
   const li = document.createElement('li');
   li.className = 'empty';
-  li.textContent = '還沒有訊息。按下面的貓咪可以送表情。';
+  li.textContent = '還沒有訊息。按下面的圖可以送表情。';
   return li;
 }

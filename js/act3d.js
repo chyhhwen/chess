@@ -9,7 +9,10 @@
 import { bump, clamp01, hold, smooth, span } from './math3d.js';
 import { CAST_AT } from './cine3d.js';
 
-/** 每種棋子拆成幾個會各自動的部位：layers 是 PIECES_3D 的第幾層，pivot 是轉動、縮放的中心 [x, y] */
+/**
+ * 每種棋子拆成幾個會各自動的部位：layers 是 PIECES_3D 的第幾層，pivot 是轉動、縮放的中心 [x, y]。
+ * 狗的嘴巴、耳朵和裝飾是多出來的圖層，排在這些後面，自己寫了跟著哪個部位動（見 partLayers）
+ */
 export const ACT_PARTS = {
   p: { all: { layers: [0], pivot: [0.5, 0] } },
   n: { all: { layers: [0, 1, 2, 3], pivot: [0.5, 0] }, pawL: { layers: [4], pivot: [-2.5, 11] }, pawR: { layers: [5], pivot: [3.5, 11] } },
@@ -18,6 +21,9 @@ export const ACT_PARTS = {
   q: { body: { layers: [0], pivot: [0.5, 0] }, head: { layers: [1, 2], pivot: [0.5, 14] } },
   k: { body: { layers: [0], pivot: [0.5, 0] }, head: { layers: [1], pivot: [0.5, 14] }, crown: { layers: [2], pivot: [0.5, 21] } },
 };
+
+/** 部位 name 是 layers 的第幾層：ACT_PARTS 列的，加上第四個設定 { part } 寫了跟著它動的 */
+export const partLayers = (type, name, layers) => layers.flatMap((layer, i) => (ACT_PARTS[type][name].layers.includes(i) || layer[3]?.part === name ? [i] : []));
 
 /** 動作多久（毫秒） */
 export const ACT_MS = { p: 900, n: 850, b: 1200, r: 1500, q: 1400, k: 1100 };

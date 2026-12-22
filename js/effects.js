@@ -3,7 +3,7 @@
 // - MOVES：走一步的聲音，每種棋子有自己的節奏（騎士噠噠噠、主教滑過去、皇后一把和弦……），白方往上、黑方往下。
 //   音高照背景音樂現在的和弦挑，所以走子就像在幫音樂加旋律
 // - GAME：落地、吃子、將軍、開局、分出勝負。2D 棋盤、關掉過場時也有
-// - SPELLS：3D 吃子過場，一種咒語一套：charge 蓄力、cast 咒語飛出去、hit 打中、vanish 被吃的貓消失
+// - SPELLS：3D 吃子過場，一招一套（代號跟 look.js 的 MOVES、spell3d.js 一樣）：charge 蓄力、cast 飛出去、hit 打中、vanish 被吃的貓消失
 // - STAGE：3D 的其他演出：魔法對轟、升變、結局、少一顆心、表情
 //
 // 只用鋼琴做出各種聲音的辦法：爆炸是最低音的一團音往下滑；蓄力是倒著播，越來越大聲；咻的一聲是滑奏；
@@ -31,20 +31,22 @@ const slide = (from, to, count, [soft, loud], { at = 0, time = 1, ...more } = {}
 const shake = (a, b, count, [soft, loud], more = {}) => Array.from({ length: count }, (_, i) => n(i % 2 ? b : a, (i / count) * 0.98, soft + ((loud - soft) * i) / count, { fit: true, len: 1.4 / count, ...more }));
 /** 倒著播：在那一段結束的時候最大聲 */
 const swell = (note, gain, more = {}) => n(note, 0, gain, { fit: true, len: 1, back: true, ...more });
+/** 汪：低一點、短一點，先往上頂再掉下去 */
+const woof = (note, at, gain, more = {}) => n(note, at, gain, { force: 'ff', len: 0.15, bend: [0, 5, 2, -7], cut: 1900, release: 0.06, ...more });
 /** 喵 */
 const meow = (note, at, len, gain) => n(note, at, gain, { len, bend: [0, 5, 6, 3, -2], cut: 2600, release: 0.06 });
 const fit = { fit: true };
 
 export const SPELLS = {
   // 星星連發：叮叮叮往上爬，三下，被打飛時「啾——」滑上去
-  p: {
+  stars: {
     charge: [...run('C5 D5 E5 G5 A5 C6 D6 E6', 0, 0.115, 0.1, { ...fit, len: 0.2, grow: 3.4 }), swell('G5', 0.3)],
     cast: run('G6 C7 E7', 0, 0.07, 0.56, { len: 0.3, bend: [0, -2] }),
     hit: [...run('C6 E6 G6 C7', 0, 0.045, 0.42, { len: 0.5 }), thump(0, 0.5, 'C3', { cut: 1200 }), n('C4', 0.06, 0.5, { len: 0.5, bend: [0, 5, 19] })],
     vanish: [...run('G6 E6 C6', 0, 0.06, 0.42, { len: 0.25 }), thump(0, 0.45, 'G2')],
   },
   // 火球：低音轟隆隆滾出來，打中時最低音炸開往下掉，剩下劈啪的火星
-  n: {
+  fire: {
     charge: [...shake('C2', 'Db2', 14, [0.12, 0.5], { force: 'ff', cut: 900 }), swell('C3', 0.4, { force: 'ff' })],
     cast: [...slide('E2', 'E4', 16, [0.2, 0.45], { ...fit, force: 'ff', cut: 2600, len: 0.14 }), swell('E2', 0.35, { force: 'ff' })],
     hit: [...slam('C1 Db1 Gb1 C2 Db2', 0, 0.6, { len: 1, bend: [0, -2, -7] }), ...slam('B3 C4 F4 F#4', 0, 0.36, { len: 0.25 }),
@@ -52,7 +54,7 @@ export const SPELLS = {
     vanish: [...slide('C4', 'C2', 12, [0.35, 0.12], { time: 0.36, len: 0.08, cut: 1800 }), thump(0, 0.4)],
   },
   // 閃電：高音不安地抖，雲裡悶悶的雷，從最高音劈到最低音，再滾雷
-  b: {
+  thunder: {
     charge: shake('B5', 'F6', 16, [0.06, 0.34]),
     cast: [...shake('A0', 'Bb0', 12, [0.25, 0.7], { force: 'ff', cut: 420 }), swell('E2', 0.5, { force: 'ff' })],
     hit: [...slam('F#6 G6 C7 C#7 F#7', 0, 0.42, { len: 0.12 }), ...slide('C8', 'C2', 18, [0.5, 0.6], { time: 0.13, len: 0.07 }),
@@ -60,25 +62,68 @@ export const SPELLS = {
     vanish: [...run('F6 D6 B5 G#5 F5 D5 B4', 0, 0.035, 0.3, { len: 0.1 }), n('A0', 0.05, 0.5, { force: 'ff', len: 0.7, cut: 300 })],
   },
   // 地裂：心跳一樣的低音越來越急，石頭一根一根往上冒，最後一大把
-  r: {
+  quake: {
     charge: [[0, 'C1'], [0.21, 'C1'], [0.4, 'Eb1'], [0.56, 'Eb1'], [0.69, 'F1'], [0.8, 'F1'], [0.9, 'G1']].map(([at, note], i) => n(note, at, 0.3 + i * 0.07, { ...fit, force: 'ff', len: 0.08, cut: 650 })),
     cast: ['C1 G1 C2', 'D1 A1 D2', 'E1 B1 E2', 'F1 C2 F2', 'G1 D2 G2'].flatMap((list, i) => slam(list, i * 0.2, 0.42 + i * 0.05, { ...fit, len: 0.17 })),
     hit: [...slam('C1 C2 G2 C3 Eb3', 0, 0.72, { len: 1.1, bend: [0, 0, -3] }), n('C4', 0.05, 0.42, { len: 0.34, bend: [0, 12] }), n('C5', 0.42, 0.34, { len: 0.4, bend: [0, -14] })],
     vanish: [...run('C3 G2 C2', 0, 0.06, 0.5, { force: 'ff', len: 0.1 }), thump(0.02, 0.8, 'C1')],
   },
   // 冰凍：玻璃一樣的高音，結冰時一格一格的脆響，最後碎一地
-  q: {
+  ice: {
     charge: [...run('C6 D6 E6 F#6 G6 B6 D7 F#7', 0, 0.115, 0.08, { ...fit, len: 0.35, grow: 3.4 }), swell('E5', 0.28)],
     cast: [...run('B7 F#7 D7 B6 C8 G7 D7 A6 B7 F#7 D7 B6 A7 E7 C7 G6', 0, 0.06, 0.16, { ...fit, len: 0.12 }), ...run('E4 B4 F#5', 0, 0, 0.26, { ...fit, len: 1 })],
     hit: [...slam('E2 B2 E3 G#3', 0, 0.34, { len: 0.8 }), ...run('E5 B5 F#6 G#6 D#7 F#7', 0, 0.045, 0.42, { len: 0.9 }), ...[0.1, 0.22, 0.31, 0.45, 0.53, 0.64].flatMap(at => run('C7 C#7', at, 0, 0.3, { len: 0.025, release: 0.05 }))],
     vanish: run('C8 A7 F#7 B7 D7 G7 C7 E7 A6 F#6 B6 D6 G6 C6', 0, 0.032, 0.34, { len: 0.12 }),
   },
   // 傳送門：莊嚴的和弦往上走，對方越轉越高，咻一聲關上
-  k: {
+  portal: {
     charge: [...run('C3 G3 C4', 0, 0, 0.3, { ...fit, len: 0.34 }), ...run('Eb3 Bb3 Eb4', 0.34, 0, 0.38, { ...fit, len: 0.34 }), ...run('F3 C4 F4', 0.67, 0, 0.46, { ...fit, len: 0.33 })],
     cast: run('C4 G4 C5 E5 G5 C6', 0, 0.06, 0.4, { len: 0.8 }),
     hit: [...slam('C2 G2 C3', 0, 0.5, { len: 0.9 }), ...run('C4 D4 E4 F#4 G#4 A#4 C5 D5 E5 F#5 G#5 A#5 C6 D6 E6 F#6', 0, 0.058, 0.2, { grow: 2.1, len: 0.14 })],
     vanish: [...slide('C7', 'C4', 14, [0.4, 0.2], { time: 0.16, len: 0.06 }), ...run('C4 E4 G4 C5', 0.2, 0.012, 0.34, { len: 0.9 })],
+  },
+  // 貓抓：喉嚨裡的低吼，咻一聲揮過去，唰！（一共三下，hit 每下播一次，見 spell3d.js 的 beats），最後喵一聲
+  claw: {
+    charge: [...shake('E2', 'F2', 16, [0.12, 0.46], { force: 'ff', cut: 700 }), swell('B4', 0.34)],
+    cast: [...slide('C5', 'E7', 14, [0.14, 0.42], { ...fit, len: 0.09 }), swell('E4', 0.3)],
+    hit: [...slide('A7', 'C5', 11, [0.5, 0.26], { time: 0.1, len: 0.05 }), thump(0.02, 0.55, 'E2', { cut: 900 })],
+    vanish: [meow('A5', 0, 0.26, 0.42), thump(0, 0.5, 'C2')],
+  },
+  // 丟骨頭：木頭一樣的叩叩叩，轉著圈飛過去，叩在頭上，頭上的星星叮叮噹噹
+  bone: {
+    charge: run('C5 C5 G5 C5 C5 G5 C6', 0, 0.13, 0.16, { ...fit, len: 0.05, grow: 3 }),
+    cast: Array.from({ length: 10 }, (_, i) => n(i % 2 ? 'D5' : 'A4', i * 0.098, 0.18 + 0.026 * i, { ...fit, len: 0.07, bend: [0, 3], cut: 2400 })),
+    hit: [n('E5', 0, 0.75, { force: 'ff', len: 0.05, release: 0.05, bend: [0, -5] }), n('B5', 0, 0.5, { len: 0.05, release: 0.05 }), thump(0, 0.6, 'E3', { cut: 1100 }),
+      ...run('E6 G6 B6 G6 E6 G6 B6 G6', 0.14, 0.085, 0.24, { len: 0.08 })],
+    vanish: [n('G4', 0, 0.42, { len: 0.3, bend: [0, -3, -12], cut: 2400 }), thump(0.12, 0.55, 'C2')],
+  },
+  // 毛線球：滾呀滾的來回音型，捆起來時一圈一圈往上繞，最後啵一聲鬆開
+  yarn: {
+    charge: run('C4 E4 G4 E4 C4 E4 G4 E4 C5', 0, 0.105, 0.14, { ...fit, len: 0.12, grow: 2.8 }),
+    cast: [...run('C3 G3 C4 G3 D3 A3 D4 A3 E3 B3 E4 B3 F3 C4 F4 G4', 0, 0.06, 0.2, { ...fit, len: 0.08, grow: 1.8 }), swell('C3', 0.3)],
+    hit: [thump(0, 0.55, 'C2'), ...run('C5 E5 G5 E5 D5 F5 A5 F5 E5 G5 B5 G5 F5 A5 C6 A5 G5 B5 D6 B5', 0.03, 0.033, 0.24, { len: 0.06, grow: 1.7 })],
+    vanish: [n('C5', 0, 0.5, { len: 0.2, bend: [0, 12, 7] }), ...run('G5 E5 C5 G4', 0.06, 0.05, 0.3, { len: 0.12 })],
+  },
+  // 汪汪音波：低吼，汪！汪！，打中時每一波再一聲（hit 播四次），加上被風壓往後推的隆隆聲
+  bark: {
+    charge: shake('G1', 'Ab1', 18, [0.16, 0.6], { force: 'ff', cut: 480 }),
+    cast: [woof('G3', 0, 0.62), n('G2', 0, 0.4, { force: 'ff', len: 0.12, cut: 700 }), woof('A3', 0.24, 0.66), n('A2', 0.24, 0.42, { force: 'ff', len: 0.12, cut: 700 })],
+    hit: [woof('C4', 0, 0.72), woof('E4', 0, 0.36), ...slam('D1 A1 D2', 0, 0.42, { len: 0.22, cut: 900 })],
+    vanish: [...slide('D4', 'D2', 12, [0.34, 0.12], { time: 0.3, len: 0.07, cut: 1500 }), thump(0, 0.45)],
+  },
+  // 泡泡：啵啵啵，每顆的音高都不一樣，包起來之後輕飄飄地往上，啵！
+  bubble: {
+    charge: ['C5', 'G5', 'E5', 'B5', 'D6', 'A5', 'E6'].map((note, i) => n(note, i * 0.135, 0.12 + i * 0.045, { ...fit, len: 0.07, bend: [0, 9] })),
+    cast: Array.from({ length: 14 }, (_, i) => n('E5 C6 G5 D6 A5 E6 B5 G6 D6 A6 E6 B6 G6 C7'.split(' ')[i], i * 0.068, 0.17 + 0.012 * i, { ...fit, len: 0.05, bend: [0, 8] })),
+    hit: [n('C5', 0, 0.46, { len: 0.22, bend: [0, 12, 10] }), ...run('C4 G4 C5', 0, 0.02, 0.26, { len: 0.8, release: 0.3 }), ...run('E5 G5 B5 D6 F#6 A6 B6', 0.14, 0.095, 0.2, { len: 0.3, bend: [0, 1, 0, 1] })],
+    vanish: [n('C6', 0, 0.62, { len: 0.03, release: 0.04, bend: [0, 14] }), thump(0, 0.34, 'G4', { cut: 1800 }), ...run('E7 B6 G7 D7 C7', 0.04, 0.04, 0.24, { len: 0.06 })],
+  },
+  // 鹹魚巴掌：水花嘩啦，啪！（hit 播三次）
+  fish: {
+    charge: [...run('D4 F4 A4 D5 A4 D5 F5 A5', 0, 0.118, 0.12, { ...fit, len: 0.14, grow: 3, bend: [0, 1, -1] }), swell('D3', 0.3)],
+    cast: [...slide('F4', 'F6', 10, [0.16, 0.3], { ...fit, time: 0.55, len: 0.08 }), ...slide('F6', 'C4', 8, [0.3, 0.44], { ...fit, at: 0.7, time: 0.28, len: 0.05 })],
+    hit: [...slam('A4 Bb4 E5 F5', 0, 0.46, { len: 0.035, release: 0.05 }), thump(0, 0.62, 'D3', { cut: 1300 }), ...run('D7 A6 F7', 0.05, 0.035, 0.18, { len: 0.04 })],
+    vanish: [n('D5', 0, 0.42, { len: 0.35, bend: [0, 7, 14] }), ...run('A6 F6 D6 A5', 0.05, 0.05, 0.26, { len: 0.08 })],
   },
 };
 

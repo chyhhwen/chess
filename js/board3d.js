@@ -1,4 +1,4 @@
-// 3D 棋盤：用 three.js 畫棋盤和方塊貓（模型由 voxel.js 從 pieces/cats.js 長出來）。
+// 3D 棋盤：用 three.js 畫棋盤和方塊貓、方塊狗（模型由 voxel.js 從 pieces/ 的圖層長出來；兩隊長什麼樣子是 team.js 的 makeTeam）。
 // 只負責「畫」和「點到哪一格」：選子、走子、拖曳、鍵盤、升變選單都還是 board.js 在管，
 // 由 board.setView(這個物件) 掛上去，board.js 每次重畫時呼叫 draw()。
 // 2D 的格子還在（透明、疊在畫布上面），滑鼠、觸控、鍵盤、報讀照舊；它說是哪一格時用 squareAt() 問這裡。
@@ -11,7 +11,7 @@
 // 被吃掉的貓等對方落地時碎成小方塊飛散；平常每隔幾秒隨機一隻貓眨眼；
 // 點到棋子時牠會做自己的動作，拖曳時會掙扎、跟著手甩來甩去（act3d.js）。
 // 過場（可以用 cinematic 關掉），一次只演一段（#scene）：
-// - 吃子（cine3d.js、spell3d.js）：雙方轉成面對面，攻擊方留在原地施法，一種棋子一種咒語，打中時慢動作＋震一下，
+// - 吃子（cine3d.js、spell3d.js）：雙方轉成面對面，攻擊方留在原地施法，用哪一招看隊伍的設定，打中時慢動作＋震一下，
 //   被吃的貓照咒語做反應、消失，攻擊方才跳過去，鏡頭滑回原本的視角。同一種棋子互吃時先在空中對轟
 // - 升變（morph3d.js）：兵在光柱裡變身。吃子同時升變就接在吃子後面
 // - 結局（finale3d.js）：main.js 在棋局結束時呼叫 finale()。演完的樣子留著，直到盤面變了（開新局）
@@ -21,13 +21,13 @@
 // 慢動作是讓「動畫時間」（#now）走得比真的時間慢：跳、碎片、施法都照動畫時間跑，所以一起變慢。
 // 只有動畫在跑的時候才一格一格重畫；系統設定「減少動態效果」時都不做。
 // three.js 很大（gzip 約 190 KB），切到 3D 才用 loadThree() 下載。
-import { PIECES_3D, PALETTES } from '../pieces/cats.js';
+import { defaultTeams } from './team.js';
 import { voxelMesh, closedEyes, hideFace, voxelPoints, hexToRgb } from './voxel.js';
 import { mix, smooth, span } from './math3d.js';
 import { bag } from './cubes3d.js';
 import { ACT_PARTS, ACT_MS, ACT_BITS, ATTACK_MS, HURT_MS, actPose, castPose, heldPose, hurtPose } from './act3d.js';
 import { cinePlan, cineAt, duelShot, orbit, pickOrbit, pickView, rateAt, readMove, turnTo, CINE_FOV, CINE_IN } from './cine3d.js';
-import { SPELLS, clashAt, flyMs, spellAt, victimPose } from './spell3d.js';
+import { SPELLS, clashAt, flyMs, hitTimes, spellAt, victimPose } from './spell3d.js';
 import { morphAt, morphPlan, morphPose } from './morph3d.js';
 import { CROWN_ON, catPose, crownAt, finaleAt, finaleCues, finaleShot, kingPose, stageFinale } from './finale3d.js';
 import { CRACK_MS, MOOD_MS, heartsAt, moodAt, moodPose } from './mood3d.js';
@@ -116,7 +116,7 @@ export function loadThree() {
   return threeModule;
 }
 
-/** 建立 3D 棋盤。瀏覽器不支援 WebGL 時會丟錯 */
+/** 建立 3D 棋盤，畫在 wrap 裡。瀏覽器不支援 WebGL 時會丟錯 */
 export async function createBoard3D(wrap, sound = SILENT) {
   const THREE = await loadThree();
   return new Board3D(THREE, wrap, sound);
@@ -130,6 +130,7 @@ const linear = c => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 
 class Board3D {
   #T;
+  #teams = defaultTeams();   // { w, b }：兩隊的造型、顏色、招式（team.js）；用 setTeams 換
   #wrap;
   #grid;
   #renderer;
@@ -337,6 +338,20 @@ class Board3D {
       this.#group.add(mesh);
     }
     this.#request();
+  }
+
+  /** 換隊伍（{ w, b }）：換掉的那一隊重做模型。正在播的過場、動作都停掉，直接換成最新的盤面 */
+  setTeams(teams) {
+    const changed = ['w', 'b'].filter(side => teams[side] !== this.#teams[side]);
+    if (!changed.length) return;
+    this.#teams = teams;
+    for (const [key, g] of this.#geometries) {
+      if (!changed.includes(key[0])) continue;
+      this.#geometries.delete(key);
+      g.dispose();
+    }
+    const last = this.#queue.findLast(q => q.ids) ?? this.#shown;
+    if (last) this.#cut(last);
   }
 
   /** 螢幕座標 (x, y) 在哪一格：先看有沒有點到棋子（點到高高的貓頭也算那一格），沒有再看地板 */
@@ -670,7 +685,7 @@ class Board3D {
   }
 
   /** 中了咒語的貓：繞著身體中間翻轉、縮放，染上咒語的光或燒焦 */
-  #poseVictim({ type, plan, ghost, victimId, turn, face, victim }, u, { x, y, z, rx, ry, rz, s, glow, dark }) {
+  #poseVictim({ move, plan, ghost, victimId, turn, face, victim }, u, { x, y, z, rx, ry, rz, s, glow, dark }) {
     const turned = ease(span(u, plan.turn[0], plan.turn[0] + plan.turn[1]));
     ghost.geometry = this.#geometry(victimId, { away: turned ? false : undefined });   // 轉過來就看得到臉了
     ghost.rotation.set(rx, turn + face * turned + ry, rz);
@@ -678,7 +693,7 @@ class Board3D {
     const waist = new this.#T.Vector3(0, WAIST * s, 0).applyEuler(ghost.rotation);
     ghost.position.set(victim[0] + x - waist.x, y + WAIST - waist.y, victim[1] + z - waist.z);
     ghost.material.color.setScalar(1 - dark);
-    ghost.material.emissive.setHex(SPELLS[type].light);
+    ghost.material.emissive.setHex(SPELLS[move].light);
     ghost.material.emissiveIntensity = glow * 0.8;
   }
 
@@ -706,10 +721,9 @@ class Board3D {
     return true;
   }
 
-  /** 造型要往左右挪幾個像素才會在格子中間（只拿幾層來畫時也用整隻的，部位才對得齊） */
-  #centre(type) {
-    const xs = PIECES_3D[type].flatMap(([parts]) => parts.flatMap(([x, , w]) => [x, x + w]));
-    return -Math.round((Math.min(...xs) + Math.max(...xs)) / 2);
+  /** 'wq' 這樣的代號 → 牠在那一隊的造型、調色盤、招式。centre 是要往左右挪幾個像素才會在格子中間（只拿幾層來畫時也用整隻的，部位才對得齊） */
+  #piece(id) {
+    return this.#teams[id[0]].pieces[id[1]];
   }
 
   /** 每種棋子的模型做一次就留著：放大、水平置中、腳底在 y = 0，顏色換成線性的。only：只要哪幾層；away：背對玩家（預設看是不是我方） */
@@ -718,16 +732,15 @@ class Board3D {
     const cacheKey = `${id}:${away ? 'away' : ''}:${faceless ? 'faceless' : ''}:${shut ? 'shut' : ''}:${only ?? ''}`;
     let g = this.#geometries.get(cacheKey);
     if (g) return g;
-    const T = this.#T;
-    const all = PIECES_3D[id[1]], layers = only ? only.map(i => all[i]) : all;
+    const T = this.#T, { solid, palette, centre } = this.#piece(id), layers = only ? only.map(i => solid[i]) : solid;
     const seen = faceless ? hideFace(layers) : layers;
-    const m = voxelMesh(shut ? closedEyes(seen) : seen, PALETTES[id[0]], away);
+    const m = voxelMesh(shut ? closedEyes(seen) : seen, palette, away);
     g = new T.BufferGeometry();
     g.setAttribute('position', new T.BufferAttribute(m.positions, 3));
     g.setAttribute('normal', new T.BufferAttribute(m.normals, 3));
     g.setAttribute('color', new T.BufferAttribute(m.colors.map(linear), 3));
     g.setIndex(new T.BufferAttribute(m.index, 1));
-    g.translate(this.#centre(id[1]), 0, 0);
+    g.translate(centre, 0, 0);
     g.scale(VOXEL, VOXEL, VOXEL);
     g.computeBoundingSphere();
     this.#geometries.set(cacheKey, g);
@@ -801,10 +814,10 @@ class Board3D {
    * 魔法、被吃的貓、鏡頭照 cine3d.js 的時間表。promo：吃子同時升變，落地之後接著變身
    */
   #duel([from, to, id], [victimSq, victimId], promo, at, drop, orientation, t0) {
-    const type = id[1], brief = this.#brief;
+    const type = id[1], { move } = this.#piece(id), brief = this.#brief;
     const origin = drop?.from === from ? drop.at : at.get(from), land = at.get(to), victim = at.get(victimSq);
     const dist = Math.hypot(land[0] - origin[0], land[1] - origin[1]), aim = Math.hypot(victim[0] - origin[0], victim[1] - origin[1]);
-    const plan = cinePlan({ windup: ATTACK_MS[type], fly: flyMs(type, aim), react: SPELLS[type].react, hop: hopMs(dist), clash: !brief && type === victimId[1], brief });
+    const plan = cinePlan({ windup: ATTACK_MS[type], fly: flyMs(move, aim), react: SPELLS[move].react, hop: hopMs(dist), clash: !brief && type === victimId[1], brief });
     if (promo) plan.back = Infinity;   // 鏡頭先不要飛回去，等變身演完
     // 施法：#show 接著做出 to 那格的貓時會接上（#startAct）
     this.#acts.set(to, { id, t0: t0 + plan.windup, ms: plan.act + plan.push - plan.cast, pose: (t, ms) => castPose(type, plan, plan.windup + ms), away: false });
@@ -815,26 +828,27 @@ class Board3D {
       turn: { id, home, by: turnTo(type, home, origin, victim), t0: t0 + plan.turn[0], ms: plan.turn[1] },
     });
     // 碎片從牠最後的位置飛出來
-    const end = victimPose(type, plan, plan.fall, origin, victim);
-    const ghost = this.#burst(victimId, victim, t0 + plan.fall, turn + face, { shift: [end.x, end.y, end.z], size: end.s, ...SPELLS[type].shards });
+    const end = victimPose(move, plan, plan.fall, origin, victim);
+    const ghost = this.#burst(victimId, victim, t0 + plan.fall, turn + face, { shift: [end.x, end.y, end.z], size: end.s, ...SPELLS[move].shards });
     ghost.material = this.#material.clone();   // 要自己發光、變黑，不能跟別隻共用
     ghost.rotation.order = 'XZY';
     ghost.rotation.y = turn;   // 過場開始前還是原本的方向
     const others = this.#others(at, to);
     const { view, hide } = pickView(origin, victim, others, !!plan.clash);
     const cast = plan.clash ? [
-      { at: plan.cast, set: type, cue: 'cast', ms: plan.clash[0] - plan.cast }, { at: plan.clash[0], set: 'clash', cue: 'meet' },
+      { at: plan.cast, set: move, cue: 'cast', ms: plan.clash[0] - plan.cast }, { at: plan.clash[0], set: 'clash', cue: 'meet' },
       { at: plan.clash[0], set: 'clash', cue: 'strain', ms: plan.push - plan.clash[0] }, { at: plan.push, set: 'clash', cue: 'push', ms: plan.impact - plan.push },
-    ] : [{ at: plan.cast, set: type, cue: 'cast', ms: plan.impact - plan.cast }];
+    ] : [{ at: plan.cast, set: move, cue: 'cast', ms: plan.impact - plan.cast }];
     const scene = {
       t0, plan, full: !brief,
       cues: [
-        { at: plan.windup, set: type, cue: 'charge', ms: plan.cast - plan.windup }, ...cast,
-        { at: plan.impact, set: type, cue: 'hit' }, { at: plan.fall, set: type, cue: 'vanish' }, { at: plan.land, set: 'game', cue: 'land' },
+        { at: plan.windup, set: move, cue: 'charge', ms: plan.cast - plan.windup }, ...cast,
+        ...hitTimes(move, plan).map(t => ({ at: t, set: move, cue: 'hit' })),   // 連打的招式每一下都有聲音
+        { at: plan.fall, set: move, cue: 'vanish' }, { at: plan.land, set: 'game', cue: 'land' },
       ],
       play: u => {
-        this.#poseVictim({ type, plan, ghost, victimId, turn, face, victim }, u, victimPose(type, plan, u, origin, victim));
-        return spellAt(type, plan, u, origin, victim);
+        this.#poseVictim({ move, plan, ghost, victimId, turn, face, victim }, u, victimPose(move, plan, u, origin, victim));
+        return spellAt(move, plan, u, origin, victim);
       },
       film: u => ({ ...cineAt(plan, u), ...duelShot(plan, u, origin, victim, view) }),
       // 對轟時在空中，打中的時候才會被擋到
@@ -879,7 +893,7 @@ class Board3D {
           glowing.emissiveIntensity = pose.glow * 1.1;
           mesh.material = glowing;
         }
-        return morphAt(plan, u, place, SPELLS[id[1]].colors);
+        return morphAt(plan, u, place, SPELLS[this.#piece(id).move].colors);
       },
       film: u => ({
         ...orbit(place, view.angle + 0.35 * (span(u, 0, plan.end) - 0.5), { ...MORPH_SHOT, high: view.high }),
@@ -893,7 +907,7 @@ class Board3D {
   /** 關掉過場時的升變：兵跳過去，落地的瞬間換成新的棋子 */
   #swap({ id }, place, now, land) {
     const plan = { end: land - now, skip: land - now };
-    return { t0: now, plan, full: false, cues: [], play: () => null, finish: () => this.#puff([place[0], 0.4, place[1]], SPELLS[id[1]].colors, 24, now + plan.end) };
+    return { t0: now, plan, full: false, cues: [], play: () => null, finish: () => this.#puff([place[0], 0.4, place[1]], SPELLS[this.#piece(id).move].colors, 24, now + plan.end) };
   }
 
   /** 開始演結局：等最後一隻落地、最後一顆心碎完。過場關掉的話不演 */
@@ -935,8 +949,8 @@ class Board3D {
 
   /** 離開國王頭上的皇冠：pose(crownAt 的結果，null 是還戴在頭上)、remove() */
   #looseCrown(id) {
-    const T = this.#T, group = new T.Group(), part = new T.Mesh(this.#geometry(id, { only: ACT_PARTS.k.crown.layers }), this.#material);
-    part.position.set(-(0.5 + this.#centre('k')) * VOXEL, -CROWN_ON, 0);   // 繞著皇冠的中心轉
+    const T = this.#T, group = new T.Group(), part = new T.Mesh(this.#geometry(id, { only: this.#piece(id).parts.crown }), this.#material);
+    part.position.set(-(0.5 + this.#piece(id).centre) * VOXEL, -CROWN_ON, 0);   // 繞著皇冠的中心轉
     part.castShadow = part.receiveShadow = true;
     group.add(part);
     this.#effects.add(group);
@@ -1025,8 +1039,8 @@ class Board3D {
     ghost.rotation.y = turn;
     ghost.castShadow = true;
     this.#effects.add(ghost);
-    const dx = this.#centre(id[1]), cos = Math.cos(turn), sin = Math.sin(turn);
-    const pts = voxelPoints(PIECES_3D[id[1]], PALETTES[id[0]], SHARDS);
+    const { solid, palette, centre: dx } = this.#piece(id), cos = Math.cos(turn), sin = Math.sin(turn);
+    const pts = voxelPoints(solid, palette, SHARDS);
     const tint = [color >> 16, (color >> 8) & 255, color & 255].map(v => v / 255);
     const parts = pts.map(([px, py, pz, own]) => {
       const lx = (px + dx) * VOXEL * size, lz = pz * VOXEL * size;
@@ -1074,10 +1088,10 @@ class Board3D {
 
   /** 把棋子換成拆開的部位，記在 act 裡（act.id 要先有） */
   #split(act, mesh) {
-    const T = this.#T, type = act.id[1], dx = this.#centre(type);
+    const T = this.#T, { parts, centre: dx } = this.#piece(act.id);
     const body = new T.Group();
-    act.parts = Object.entries(ACT_PARTS[type]).map(([name, { layers, pivot: [px, py] }]) => {
-      const geometry = [false, true].map(shut => this.#geometry(act.id, { shut, only: layers, away: act.away }));
+    act.parts = Object.entries(ACT_PARTS[act.id[1]]).map(([name, { pivot: [px, py] }]) => {
+      const geometry = [false, true].map(shut => this.#geometry(act.id, { shut, only: parts[name], away: act.away }));
       const part = new T.Mesh(geometry[0], mesh.material);
       part.castShadow = part.receiveShadow = true;
       const joint = new T.Group();          // 轉動的中心在 pivot
@@ -1181,13 +1195,13 @@ class Board3D {
   }
 
   #sprinkle({ id, mesh }, { from: [x, y], n, colors }, now) {
-    const dx = this.#centre(id[1]);
+    const { palette, centre: dx } = this.#piece(id);
     mesh.updateMatrixWorld();
     const p = mesh.localToWorld(new this.#T.Vector3((x + dx) * VOXEL, y * VOXEL, 2 * VOXEL)).toArray();
     const parts = Array.from({ length: n }, (_, i) => {
       const a = Math.random() * Math.PI * 2, speed = 0.4 + Math.random() * 0.8;
       return {
-        rgb: hexToRgb(PALETTES[id[0]][colors[i % colors.length]]),
+        rgb: hexToRgb(palette[colors[i % colors.length]]),
         p,
         v: [Math.cos(a) * speed, 1.5 + Math.random() * 1.5, Math.sin(a) * speed],
         spin: Math.random() * 10,

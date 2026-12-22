@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { Session, CHAT_LIMIT, ABANDON_MS } from '../js/session.js';
 import { MAX_GAP_MS } from '../js/clock.js';
 import { PROTO, MAX_CHAT_LENGTH, parseMessage } from '../js/protocol.js';
+import { DEFAULT_LOOK } from '../js/look.js';
 
 /**
  * 假的網路：訊息先排進佇列，flush() 時才依序送到，送之前跟真的一樣經過 JSON 和 parseMessage。
@@ -57,10 +58,10 @@ const fixed = value => n => new Uint8Array(n).fill(value);
 const counting = () => { let i = 0; return n => Uint8Array.from({ length: n }, () => i++ & 255); };
 
 /** 房主和加入者連好、開好局 */
-function setup({ color = 'w', rand = fixed(1), now, timeControl = null, variant } = {}) {
+function setup({ color = 'w', rand = fixed(1), now, timeControl = null, variant, looks = [] } = {}) {
   const net = network();
-  const host = new Session({ role: 'host', peerId: 'p2pchess-K7M2QX', color, timeControl, variant, randomBytes: rand, now });
-  const guest = new Session({ role: 'guest', peerId: 'guest-1', now });
+  const host = new Session({ role: 'host', peerId: 'p2pchess-K7M2QX', color, timeControl, variant, look: looks[0], randomBytes: rand, now });
+  const guest = new Session({ role: 'guest', peerId: 'guest-1', look: looks[1], now });
   const [hostEnd, guestEnd] = net.pair();
   host.attach(hostEnd);
   guest.attach(guestEnd);
@@ -710,7 +711,7 @@ test('網路斷掉後加入者重新連上：HELLO 帶 token，交換 SYNC 之�
   assert.equal(guest.status, 'disconnected');
   assert.equal(guest.linked, false);
   const again = reconnect(net, host, guest);
-  assert.deepEqual(again.guestEnd.sent[0], { type: 'HELLO', proto: PROTO, app: again.guestEnd.sent[0].app, peerId: 'guest-2', gameId: host.gameId, token: host.token });
+  assert.deepEqual(again.guestEnd.sent[0], { type: 'HELLO', proto: PROTO, app: again.guestEnd.sent[0].app, peerId: 'guest-2', look: DEFAULT_LOOK, gameId: host.gameId, token: host.token });
   assert.deepEqual(again.hostEnd.sent.map(m => m.type), ['HELLO', 'SYNC']);
   assert.deepEqual(again.guestEnd.sent.map(m => m.type), ['HELLO', 'SYNC']);
   for (const s of [host, guest]) {
@@ -793,7 +794,7 @@ test('加入者重新整理（從存檔恢復）：舊的連線還沒斷，房�
   const { net, host, guest } = t;
   play(t, 'e2e4', 'e7e5');
   const save = guest.snapshot();
-  assert.deepEqual(save, { role: 'guest', gameId: host.gameId, myColor: 'b', token: host.token, timeControl: null, variant: 'standard', events: host.game.events, clocks: null });
+  assert.deepEqual(save, { role: 'guest', gameId: host.gameId, myColor: 'b', token: host.token, timeControl: null, variant: 'standard', events: host.game.events, clocks: null, peerLook: DEFAULT_LOOK });
   const reloaded = new Session({ role: 'guest', peerId: 'guest-9', restore: save });
   assert.equal(reloaded.status, 'disconnected');
   assert.deepEqual(reloaded.game.history(), ['e4', 'e5']);
@@ -1333,4 +1334,46 @@ test('三滴血：玩法隨 GAME_START 給加入者，再來一局、存檔、�
   net.flush();
   assert.equal(guest.game.ply, 0);
   assert.deepEqual(guest.game.hearts, { w: 3, b: 3 });
+});
+
+/* ─── 自定義的隊伍 ─── */
+
+const DOGS = { ...DEFAULT_LOOK, pet: 'dog', fur: '#ffaa55' }, PINK = { ...DEFAULT_LOOK, fur: '#ff88cc' };
+
+test('造型：隨 HELLO 交換，開局時就知道對手的；再來一局換顏色，造型還是跟著人', () => {
+  const { net, host, guest } = setup({ looks: [DOGS, PINK], rand: counting() });
+  const check = () => {
+    assert.deepEqual([host.look, host.peerLook], [DOGS, PINK]);
+    assert.deepEqual([guest.look, guest.peerLook], [PINK, DOGS]);
+  };
+  assert.equal(host.myColor, 'w');
+  check();
+  host.resign();
+  host.rematch();
+  net.flush();
+  guest.rematch();
+  net.flush();
+  assert.equal(host.myColor, 'b');
+  check();
+});
+
+test('造型：沒帶的當作原本的貓；重連時換了就跟著換', () => {
+  const t = setup(), { net, host, guest, hostEnd } = t;
+  assert.deepEqual([host.peerLook, guest.peerLook], [DEFAULT_LOOK, DEFAULT_LOOK]);
+  play(t, 'e2e4');
+  hostEnd.cut();
+  net.flush();
+  const back = new Session({ role: 'guest', peerId: 'guest-9', restore: guest.snapshot(), look: DOGS });   // 重新整理前在大廳改過
+  reconnect(net, host, back, 'guest-9');
+  assert.equal(host.status, 'playing');
+  assert.deepEqual(host.peerLook, DOGS);
+});
+
+test('造型：跟著存檔，重新連上之前就看得到對手的隊伍；以前的存檔、壞掉的當作原本的貓', () => {
+  const { host } = setup({ looks: [DOGS, PINK] });
+  const save = JSON.parse(JSON.stringify(host.snapshot()));
+  const restored = peerLook => new Session({ role: 'host', peerId: 'p2pchess-K7M2QX', restore: { ...save, peerLook } }).peerLook;
+  assert.deepEqual(restored(save.peerLook), PINK);
+  assert.deepEqual(restored(undefined), DEFAULT_LOOK);
+  assert.deepEqual(restored({ ...PINK, fur: 'red' }), DEFAULT_LOOK);
 });

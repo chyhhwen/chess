@@ -5,6 +5,7 @@
 // 同一個瀏覽器開兩個分頁測試（一個房主、一個加入者）時才不會互相覆蓋。
 // sessionStorage 每個分頁各自獨立、重新整理後還在，用來記「這個分頁是哪一盤」，重新整理後自動接回去。
 import { parseRoomCode, isTimeControl, isVariant } from './protocol.js';
+import { DEFAULT_LOOK, cleanLook } from './look.js';
 
 const PREFIX = 'p2pchess:';
 const TAB_KEY = `${PREFIX}tab`;
@@ -15,6 +16,8 @@ const CINE_KEY = `${PREFIX}cine`;
 /** 背景音樂、音效要不要開（每個瀏覽器記一次；沒存過是開） */
 const MUSIC_KEY = `${PREFIX}music`;
 const SOUND_KEY = `${PREFIX}sound`;
+/** 自定義的隊伍（look.js），每個瀏覽器記一份 */
+const LOOK_KEY = `${PREFIX}look`;
 const GAME_KEY = /^p2pchess:([A-Z0-9]{6}):(host|guest)$/;
 /** 存檔格式的版本：改到讀不懂舊存檔時加 1，舊的直接丟掉（只是多了欄位、舊存檔還能用就不用加） */
 const VERSION = 1;
@@ -190,5 +193,22 @@ export function setSound(on) {
     store('localStorage')?.setItem(SOUND_KEY, on ? 'on' : 'off');
   } catch {
     // 存不了：下次打開還是有聲音
+  }
+}
+
+/** 自定義的隊伍；沒存過、讀不到、看不懂都是原本的貓 */
+export function getLook() {
+  try {
+    return cleanLook(JSON.parse(store('localStorage')?.getItem(LOOK_KEY) ?? 'null')) ?? DEFAULT_LOOK;
+  } catch {
+    return DEFAULT_LOOK;
+  }
+}
+
+export function setLook(look) {
+  try {
+    store('localStorage')?.setItem(LOOK_KEY, JSON.stringify(look));
+  } catch {
+    // 存不了：下次打開是原本的貓
   }
 }

@@ -110,41 +110,14 @@ export function standaloneSvg(layers, pal) {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${x} ${y} ${size} ${size}" shape-rendering="crispEdges">${paths(px)}</svg>`;
 }
 
-/**
- * 圖示用的 SVG 圖庫：跟 symbolSheet 一樣每個造型、每種調色盤一個 <symbol>，
- * 但每張圖保留原本的座標、不重新置中，viewBox 固定是 box = [x, y, 寬, 高]（例如表情的臉每張都在同一個位置）
- */
-export function iconSheet(shapes, palettes, { prefix = 'icon', box }) {
-  const viewBox = box.join(' ');
-  let out = '';
-  for (const [k, layers] of Object.entries(shapes)) {
-    for (const [p, pal] of Object.entries(palettes)) {
-      out += `<symbol id="${prefix}-${p}${k}" viewBox="${viewBox}" shape-rendering="crispEdges">${paths(rasterize(layers, pal))}</symbol>`;
-    }
-  }
-  return `<svg xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges" aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">${out}</svg>`;
-}
+/** 一個 <symbol>：畫框是 box = [x, y, 寬, 高]，(dx, dy) 是整張圖的位移 */
+export const symbol = (id, box, layers, pal, dx = 0, dy = 0) =>
+  `<symbol id="${id}" viewBox="${box.join(' ')}" shape-rendering="crispEdges">${paths(rasterize(layers, pal), dx, dy)}</symbol>`;
 
-/**
- * 做一張 SVG 圖庫：每個造型、每種調色盤各一個 <symbol>，id 是 `${prefix}-${調色盤}${造型}`。
- * 所有 symbol 共用同一個正方形 viewBox（比例一致），每張圖水平置中、腳底對齊同一條線。
- */
-export function symbolSheet(shapes, palettes, { prefix = 'sprite', pad = 2, foot = 3 } = {}) {
-  const drawn = Object.entries(shapes).map(([k, layers]) => {
-    const images = Object.entries(palettes).map(([p, pal]) => [p, rasterize(layers, pal)]);
-    return { k, images, box: pixelBounds(images[0][1]) };   // 像素位置跟調色盤無關，範圍都一樣
-  });
-  const width = Math.max(...drawn.map(({ box }) => box.maxX - box.minX));
-  const height = Math.max(...drawn.map(({ box }) => box.maxY - box.minY));
-  const size = Math.max(width, height + foot) + pad * 2;
-  const viewBox = `${-size / 2} ${foot - size} ${size} ${size}`;   // 腳底在 y = 0，下面留 foot 格
-  let out = '';
-  for (const { k, images, box } of drawn) {
-    const dx = -Math.round((box.minX + box.maxX) / 2);
-    const dy = -box.maxY;
-    for (const [p, px] of images) {
-      out += `<symbol id="${prefix}-${p}${k}" viewBox="${viewBox}" shape-rendering="crispEdges">${paths(px, dx, dy)}</symbol>`;
-    }
-  }
-  return `<svg xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges" aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">${out}</svg>`;
-}
+/** 看不見的圖庫：裡面放 <symbol>，別的地方用 <use href="#id"> 拿來畫 */
+export const sheet = symbols =>
+  `<svg xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges" aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">${symbols}</svg>`;
+
+/** 圖示用的圖庫：每個造型、每種調色盤一個 <symbol>，id 是 `${prefix}-${調色盤}${造型}`，畫框都一樣、不重新置中（表情的臉每張都在同一個位置） */
+export const iconSheet = (shapes, palettes, { prefix = 'icon', box }) => sheet(
+  Object.entries(shapes).flatMap(([k, layers]) => Object.entries(palettes).map(([p, pal]) => symbol(`${prefix}-${p}${k}`, box, layers, pal))).join(''));

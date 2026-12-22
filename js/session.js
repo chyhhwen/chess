@@ -36,6 +36,7 @@ import {
   PROTO, APP_VERSION, EVENT_TYPES, EMOTES, MAX_CHAT_LENGTH, randomBytes as defaultRandomBytes,
   newGameId, newToken, eventToMessage, messageToEvent,
 } from './protocol.js';
+import { DEFAULT_LOOK, cleanLook } from './look.js';
 
 /** 送出 LEAVE、ROOM_FULL 之後，等對方自己關掉連線的時間 */
 export const GRACE_MS = 1500;
@@ -64,6 +65,8 @@ export class Session {
   #color;
   #timeControl;
   #variant;
+  #look;                         // 自己那一隊的造型（look.js），HELLO 帶過去
+  #peerLook = DEFAULT_LOOK;      // 對手的，HELLO 帶過來
   #randomBytes;
   #onChange;
   #now;
@@ -94,6 +97,7 @@ export class Session {
    * @param {'random' | 'w' | 'b'} [o.color] 房主執的顏色（第一局；再來一局時顏色互換）
    * @param {null | { initial: number, increment: number }} [o.timeControl] 房主選的時制，null 是不計時
    * @param {'standard' | 'hearts'} [o.variant] 房主選的玩法（game.js）
+   * @param {object} [o.look] 自己那一隊的造型（look.js）
    * @param {(n: number) => Uint8Array} [o.randomBytes] 測試時可以換成固定的亂數
    * @param {(session: Session) => void} [o.onChange] 狀態有變就呼叫，畫面據此重畫
    * @param {number} [o.proto] 協定版本，只有測試「對方版本比較舊」時才換
@@ -101,8 +105,8 @@ export class Session {
    * @param {() => number} [o.now] 現在的時間（毫秒），給棋鐘和斷線計時用。只會往前走，不受使用者調系統時間影響；測試時可以換
    */
   constructor({
-    role, peerId, color = 'random', timeControl = null, variant = 'standard', randomBytes = defaultRandomBytes, onChange = () => {},
-    proto = PROTO, restore = null, now = () => performance.now(),
+    role, peerId, color = 'random', timeControl = null, variant = 'standard', look = DEFAULT_LOOK, randomBytes = defaultRandomBytes,
+    onChange = () => {}, proto = PROTO, restore = null, now = () => performance.now(),
   }) {
     if (role !== 'host' && role !== 'guest') throw new Error(`role 只能是 host 或 guest：${role}`);
     this.#role = role;
@@ -111,6 +115,7 @@ export class Session {
     this.#color = color;
     this.#timeControl = timeControl;
     this.#variant = variant;
+    this.#look = look;
     this.#randomBytes = randomBytes;
     this.#onChange = onChange;
     this.#now = now;
@@ -122,6 +127,7 @@ export class Session {
       this.#gameId = restore.gameId;
       this.#myColor = restore.myColor;
       this.#token = restore.token;
+      this.#peerLook = cleanLook(restore.peerLook) ?? DEFAULT_LOOK;   // 重新連上之前，先用上次的樣子；以前的存檔沒有
       this.#status = 'disconnected';
       this.#disconnectedAt = now();
     }
@@ -136,6 +142,9 @@ export class Session {
   get token() { return this.#token; }
   get timeControl() { return this.#timeControl; }
   get variant() { return this.#variant; }
+  /** 自己、對手那一隊的造型（look.js）。跟著人走，再來一局換顏色時一起換邊 */
+  get look() { return this.#look; }
+  get peerLook() { return this.#peerLook; }
   get peerPeerId() { return this.#peerPeerId; }
   /** 正在等對方的 SYNC（操作鎖住） */
   get syncing() { return this.#syncing !== null; }
@@ -153,7 +162,7 @@ export class Session {
     if (!this.#game || !this.#token) return null;
     return {
       role: this.#role, gameId: this.#gameId, myColor: this.#myColor, token: this.#token,
-      timeControl: this.#timeControl, variant: this.#variant, events: this.#game.events, clocks: this.clocks,
+      timeControl: this.#timeControl, variant: this.#variant, events: this.#game.events, clocks: this.clocks, peerLook: this.#peerLook,
     };
   }
 
@@ -228,7 +237,7 @@ export class Session {
     link.onMessage(msg => this.#receive(link, msg));
     link.onClose(() => this.#closed(link));
     const resume = this.#role === 'guest' && this.#token ? { gameId: this.#gameId, token: this.#token } : {};
-    link.send({ type: 'HELLO', proto: this.#proto, app: APP_VERSION, peerId: this.#peerId, ...resume });
+    link.send({ type: 'HELLO', proto: this.#proto, app: APP_VERSION, peerId: this.#peerId, look: this.#look, ...resume });
   }
 
   /* ─── 自己的操作：成功回傳 true ─── */
@@ -405,7 +414,7 @@ export class Session {
       return this.#role === 'guest' ? this.#fail('peer-old-version') : this.#drop(link, GRACE_MS);
     }
     if (this.#role === 'guest') {
-      this.#peerPeerId = msg.peerId;
+      this.#meet(msg);
       if (this.#token) this.#startSync();   // 重連：交換 SYNC
       return;
     }
@@ -420,13 +429,19 @@ export class Session {
     this.#startAsHost(link, msg);
   }
 
+  /** 記下對手 HELLO 裡的資料（重連時可能變了） */
+  #meet({ peerId, look }) {
+    this.#peerPeerId = peerId;
+    this.#peerLook = look ?? DEFAULT_LOOK;
+  }
+
   /** 房主：加入者帶著正確的 token 重新連上 */
   #resumeLink(link, hello) {
     const old = this.#link;
     if (old && old !== link && this.#links.has(old)) this.#drop(old, 0);   // 舊的那條還沒發現斷了：換成新的
     this.#toDisconnected();
     this.#link = link;
-    this.#peerPeerId = hello.peerId;
+    this.#meet(hello);
     if (hello.gameId !== this.#gameId) {
       // 加入者沒收到再來一局的 GAME_START：補送，再用 SYNC 補上新局的事件
       this.#send({ type: 'GAME_START', gameId: this.#gameId, color: opposite(this.#myColor), timeControl: this.#timeControl, variant: this.#variant, token: this.#token });
@@ -441,7 +456,7 @@ export class Session {
 
   #startAsHost(link, hello) {
     this.#link = link;
-    this.#peerPeerId = hello.peerId;
+    this.#meet(hello);
     const guestColor = this.#color === 'random'
       ? (this.#randomBytes(1)[0] & 1 ? 'w' : 'b')
       : opposite(this.#color);

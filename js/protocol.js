@@ -1,10 +1,11 @@
 // 連線協定：版本、房間碼、隨機 id、訊息格式驗證（見架構文件第 4、6 節）。
 // 純函式，不碰 DOM 和網路，可以用 node --test 測。
+import { cleanLook } from './look.js';
 
 /** 協定版本：訊息格式一改就加 1。雙方不同時，版本舊的一方會被提示重新整理 */
-export const PROTO = 5;
+export const PROTO = 6;
 /** 程式版本，只放在 HELLO 裡方便除錯 */
-export const APP_VERSION = '0.6.0';
+export const APP_VERSION = '0.7.0';
 /** 房主的 peer id 前綴，避免跟別人的 PeerJS 專案撞名 */
 export const PEER_PREFIX = 'p2pchess-';
 /** 對方送來的訊息最多幾個字元。SYNC 會帶整份事件紀錄，留寬一點 */
@@ -112,7 +113,7 @@ const FIELDS = {
     peerId: text(/^[\w-]{1,64}$/),
     gameId: optional(GAME_ID),     // 加入者重連時才帶
     token: optional(TOKEN),
-  },
+  },   // 還有 look：自己那一隊的造型（look.js），見 parseMessage
   ROOM_FULL: {},
   GAME_START: { gameId: GAME_ID, color: oneOf('w', 'b'), timeControl: isTimeControl, variant: isVariant, token: TOKEN },   // color：加入者執的顏色
   MOVE: { v: int(1), ply: int(1), uci: UCI, clock: nullOr(int(0)) },
@@ -144,7 +145,8 @@ export const EVENT_TYPES = new Set(['MOVE', 'ACCEPT_UNDO', 'ACCEPT_DRAW', 'CLAIM
 
 /**
  * 對方送來的原始字串 → 驗證過的訊息物件，只留認得的欄位；格式不對回傳 null。
- * 協定版本不同的 HELLO 只取 proto：別的版本欄位可能不一樣，但還是要看得出版本，才能提示重新整理
+ * 協定版本不同的 HELLO 只取 proto：別的版本欄位可能不一樣，但還是要看得出版本，才能提示重新整理。
+ * HELLO 的 look（造型）看不懂時是 null，不會整則不收：造型不影響下棋，對方的網頁多了新的裝飾也照樣能連
  */
 export function parseMessage(raw) {
   if (typeof raw !== 'string' || raw.length > MAX_MESSAGE_LENGTH) return null;
@@ -165,6 +167,7 @@ export function parseMessage(raw) {
   if (WHOLE[msg.type] && !WHOLE[msg.type](msg)) return null;
   if (msg.timeControl) msg.timeControl = { initial: msg.timeControl.initial, increment: msg.timeControl.increment };
   if (msg.events) msg.events = msg.events.map(cleanEvent);
+  if (msg.type === 'HELLO') msg.look = cleanLook(data.look);
   return msg;
 }
 

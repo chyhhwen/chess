@@ -1,4 +1,4 @@
-// 貓咪表情：聊天用的快捷表情，跟棋子同一套畫法（見 cats.js 開頭的說明）
+// 貓咪、狗狗的表情：聊天用的快捷表情，跟棋子同一套畫法（見 cats.js 開頭的說明）
 // Required Notice: Copyright chyhhwen (https://github.com/chyhhwen)
 // 授權：PolyForm Noncommercial 1.0.0（見同資料夾的 LICENSE），跟專案其他程式碼的 MIT 不同。
 //
@@ -8,6 +8,7 @@
 // 表情符號（！？♥💢）放在兩耳中間的上方，全部收在 EMOTE_BOX 裡。
 // 臉照風格指南 §4：開心是 ^ 形眼、腮紅在眼睛外下方、嘴 1～2 格深色。
 // 白貓、黑貓只差在調色盤：誰送的表情就用誰的棋子顏色。
+// 五官只畫一份（貓的），狗用同一份換上狗的頭、嘴巴和黑鼻子（dogFace）。
 
 import { PALETTES } from './cats.js';
 
@@ -42,14 +43,33 @@ const HEAD = grid([
   '..FFFFFFFFF..',
 ], -6, -12);
 
+// 狗的頭：頭頂是平的，兩邊是垂耳（m），從 x = -7 到 7
+const DOG_HEAD = grid([
+  '...FFFFFFFFF...',
+  '.mFFFFFFFFFFFm.',
+  'mmFFFFFFFFFFFmm',
+  'mmFFFFFFFFFFFmm',
+  'mmFFFFFFFFFFFmm',
+  'mmFFFFFFFFFFFmm',
+  'mmFFFFFFFFFFFmm',
+  '.m.FFFFFFFFF.m.',
+  '....FFFFFFF....',
+], -7, -9).map(([x, y, w, h, c]) => [x, y, w, h, c === 'm' ? 'Mk' : c]);
+
 /** 一張臉：rows 是臉上的細節，跟 HEAD 對齊（13 × 12） */
-const face = rows => [HEAD, grid(rows, -6, -12)];
+const catFace = rows => [HEAD, grid(rows, -6, -12)];
+/** 狗臉：拿掉耳朵裡面的粉紅色，墊上眼睛的斑點和白色的嘴巴，粉紅鼻子換成黑的；開心的時候吐舌頭 */
+const dogFace = (rows, tongue) => [DOG_HEAD, [
+  [1, -8, 4, 4, 'Mk'], [-2, -4, 5, 3, 'W'],
+  ...grid(rows.map((row, i) => (i < 3 ? '.............' : row.replace('P', '.'))), -6, -12),
+  [-1, -4, 3, 1, 'N'], ...(tongue ? [[0, -2, 1, 2, 'Tg']] : []),
+]];
 
 /** 兩耳中間上方的符號：5 × 5，左上角在 (-2, y0)；parts 會描外框，det 不會 */
 const mark = (parts, det = parts.map(r => '.'.repeat(r.length)), y0 = -15) => [grid(parts, -2, y0), grid(det, -2, y0)];
 const NONE = ['.....', '.....', '.....', '.....', '.....'];
 
-export const EMOTES = {
+const draw = face => ({
   happy: [face([                 // 開心：^ 形眼、ω 嘴
     '.............',
     '..P.......P..',
@@ -63,7 +83,7 @@ export const EMOTES = {
     '....M.M.M....',
     '.....M.M.....',
     '.............',
-  ])],
+  ], true)],
   surprised: [face([             // 驚訝：圓眼睛（左上有高光）、小小的 o 形嘴、頭上驚嘆號
     '.............',
     '..P.......P..',
@@ -162,7 +182,9 @@ export const EMOTES = {
     '.....',
     '.....',
   ])],
-};
+});
+export const EMOTES = draw(catFace);
+export const DOG_EMOTES = draw(dogFace);
 
 /** 所有表情共用的畫框 [x, y, 寬, 高]：17 × 17，頭在正中間，上面留給符號 */
 export const EMOTE_BOX = [-8, -16, 17, 17];
@@ -187,11 +209,14 @@ const EXTRA = {
 };
 
 /**
- * 調色盤：棋子的調色盤加上表情的顏色。L 是閉著的眼睛、M 是嘴和眉毛：
- * 白貓用深色；黑貓的毛太深，深色看不到，眼睛改用金色（跟睜眼的眼睛同色），嘴和眉毛用淺灰
+ * 調色盤：棋子的調色盤（可以是自定義過的，見 js/look.js 的 recolored）加上表情的顏色。
+ * L 是閉著的眼睛、M 是嘴和眉毛：白方的毛淺，用深色；黑方的毛太深，深色看不到，
+ * 眼睛改用跟睜眼時一樣的顏色，嘴和眉毛用淺灰
  */
-export const EMOTE_PALETTES = {
-  w: { ...PALETTES.w, ...EXTRA, L: '#262530', M: '#262530', shade: { ...PALETTES.w.shade, R: ['r', 'd'] } },
-  b: { ...PALETTES.b, ...EXTRA, L: '#f6cf4e', M: '#c4c2d6', shade: { ...PALETTES.b.shade, R: ['r', 'd'] } },
-};
+export const emotePalette = (pal, side) => ({
+  ...pal, ...EXTRA,
+  L: side === 'w' ? '#262530' : pal.G, M: side === 'w' ? '#262530' : '#c4c2d6',
+  shade: { ...pal.shade, R: ['r', 'd'] },
+});
+export const EMOTE_PALETTES = { w: emotePalette(PALETTES.w, 'w'), b: emotePalette(PALETTES.b, 'b') };
 export const HEART_PALETTE = { ...EXTRA, O: '#262530', shade: { R: ['r', 'd'] } };

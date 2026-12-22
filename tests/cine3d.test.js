@@ -100,29 +100,31 @@ test('turnTo：轉完之後雙方的臉朝著對方（主教的臉在側面）',
   }
 });
 
-const planOf = (type, more) => cinePlan({ windup: ATTACK_MS[type], fly: flyMs(type, 3), react: SPELLS[type].react, hop: 300, ...more });
+const planOf = (type, move, more) => cinePlan({ windup: ATTACK_MS[type], fly: flyMs(move, 3), react: SPELLS[move].react, hop: 300, ...more });
+/** 每種棋子配每一招 */
+const PAIRS = [...'pnbrqk'].flatMap(type => Object.keys(SPELLS).map(move => [type, move]));
 
-test('短版：每種咒語都在一秒左右演完，沒有慢動作；順序跟完整版一樣', () => {
-  for (const type of 'pnbrqk') {
-    const p = planOf(type, { brief: true });
+test('短版：每種棋子用每一招都在一秒左右演完，沒有慢動作；順序跟完整版一樣', () => {
+  for (const [type, move] of PAIRS) {
+    const p = planOf(type, move, { brief: true });
     assert.equal(p.slow, null);
     assert.ok(p.windup < p.cast && p.cast < p.impact && p.impact < p.fall && p.fall <= p.land && p.land <= p.end);
-    assert.ok(p.end <= BRIEF_MS + 1, `${type}：${p.end}`);
+    assert.ok(p.end <= BRIEF_MS + 1, `${type} ${move}：${p.end}`);
     assert.equal(rateAt(p, p.impact), 1);
   }
 });
 
 test('對轟：兩道魔法先在中間撞上、僵持，攻擊方推過去之後才打中', () => {
-  for (const type of 'pnbrq') {
-    const p = planOf(type, { clash: true }), [meet, push] = p.clash;
+  for (const [type, move] of PAIRS) {
+    const p = planOf(type, move, { clash: true }), [meet, push] = p.clash;
     assert.ok(p.cast < meet && meet < push && push === p.push && push < p.impact && p.impact < p.fall && p.fall <= p.hop && p.land <= p.end);
-    assert.ok(p.end < 5000, `${type}：${p.end}`);
+    assert.ok(p.end < 5000, `${type} ${move}：${p.end}`);
   }
-  assert.equal(planOf('q').clash, null);
+  assert.equal(planOf('q', 'ice').clash, null);
 });
 
 test('對轟的鏡頭從側面看，兩隻都在畫面裡；推過去之後接到被吃的貓前面，不會跳一下', () => {
-  const from = [0.5, 2.5], victim = [0.5, 1.5], p = planOf('n', { clash: true }), { view } = pickView(from, victim, [], true);
+  const from = [0.5, 2.5], victim = [0.5, 1.5], p = planOf('n', 'fire', { clash: true }), { view } = pickView(from, victim, [], true);
   const { a, b } = clashSpots(from, victim), gap = Math.hypot(a[0] - b[0], a[1] - b[1]);
   assert.ok(gap > 2, '隔壁格也要拉開才看得清楚');
   const { eye, aim } = clashShot(from, victim, view.side, 0), look = [aim[0] - eye[0], aim[2] - eye[2]], line = [b[0] - a[0], b[1] - a[1]];

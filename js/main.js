@@ -9,9 +9,12 @@
 import { Game, HEARTS, opposite } from './game.js';
 import { Clock, TIME_CONTROLS, LOW_MS, timeControlName, timeControlText, formatClock, untilNextChange } from './clock.js';
 import { Board, SIDE_NAMES } from './board.js';
-import { symbolSheet, standaloneSvg, iconSheet } from './sprite.js';
+import { standaloneSvg, iconSheet } from './sprite.js';
 import { PIECES, PALETTES } from '../pieces/cats.js';
-import { EMOTES, EMOTE_PALETTES, EMOTE_BOX, HEART, HEART_PALETTE, HEART_BOX } from '../pieces/emotes.js';
+import { HEART, HEART_PALETTE, HEART_BOX } from '../pieces/emotes.js';
+import { DEFAULT_LOOK } from './look.js';
+import { makeTeam, teamSheet } from './team.js';
+import { LookCard } from './lookcard.js';
 import { ChatView } from './chat.js';
 import { newRoomCode, parseRoomCode, hostPeerId } from './protocol.js';
 import { Session, GRACE_MS, ABANDON_MS } from './session.js';
@@ -124,14 +127,14 @@ let wakeBusy = false;       // 正在申請
 let wakeDenied = false;     // 瀏覽器不給：回到前景之前不再申請
 let view3d = null;          // 3D 棋盤（board3d.js）；用 2D 時是 null
 let view3dLoading = false;  // 正在下載 three.js、建立 3D 棋盤
+let teams = {};             // 兩隊現在的樣子（team.js 的 makeTeam）：{ w, b }，見 dress
+const sheets = {};          // 兩隊的 2D 圖庫（<svg>）
 let live = null;            // 正在下的那一局（線上是 gameId，本機是 Game）：看著它下完的才有結束的聲音、結局
 
 const sound = new Sound();
 sound.music = getMusic();
 sound.effects = getSound();
 
-document.body.insertAdjacentHTML('afterbegin', symbolSheet(PIECES, PALETTES, { prefix: 'cat' }));
-document.body.insertAdjacentHTML('afterbegin', iconSheet(EMOTES, EMOTE_PALETTES, { prefix: 'emote', box: EMOTE_BOX }));
 document.body.insertAdjacentHTML('afterbegin', iconSheet({ heart: HEART }, { '': HEART_PALETTE }, { prefix: 'icon', box: HEART_BOX }));
 setFavicon();
 
@@ -155,6 +158,9 @@ const chat = new ChatView({
 });
 
 /* ─── 大廳 ─── */
+
+const lookCard = new LookCard({ card: $('#look'), dialog: $('#stage-dialog'), sound, onChange: () => dress(localLooks('w')) });
+dress(localLooks('w'));
 
 for (const id of ['create-time', 'local-time', 'hearts-time']) {
   $(`#${id}`).insertAdjacentHTML('beforeend', TIME_CONTROLS.map((tc, i) =>
@@ -231,7 +237,7 @@ $('#resume-list').addEventListener('click', e => {
     renderLobby();
   }
 });
-// 別的分頁存檔、離開了：大廳的清單跟著更新
+// 別的分頁存檔、離開了，或改了自定義的隊伍：大廳跟著更新
 addEventListener('storage', () => { if (screen === 'lobby') renderLobby(); });
 
 /* ─── 等待、連線中、錯誤 ─── */
@@ -343,6 +349,7 @@ async function useView(view) {
     renderViewButton();
     try {
       view3d = await createBoard3D($('#board'), sound);
+      view3d.setTeams(teams);
       view3d.cinematic = getCinematic();
       view3d.brief = !!currentGame()?.timeControl;
       board.setView(view3d);
@@ -513,6 +520,7 @@ function toLobby() {
   roomCode = null;
   sound.mood = 'calm';
   setHash(null);
+  dress(localLooks('w'));
   show('lobby');
   renderLobby();
 }
@@ -526,6 +534,7 @@ function startLocal(timeControl, variant, computer = null) {
   newLocalGame(timeControl, variant);
   roomCode = null;
   orientation = computer ? opposite(computer.color) : 'w';
+  dress(localLooks(orientation));
   show('game');
   render();
 }
@@ -600,7 +609,7 @@ async function createRoom(color, timeControl, variant) {
   showConnecting('建立房間', '正在連到配對伺服器…');
   for (let i = 0; i < 5; i++) {   // 房間碼撞到別人正在用的就換一個
     const code = newRoomCode();
-    const s = new Session({ role: 'host', peerId: hostPeerId(code), color, timeControl, variant, onChange: changed });
+    const s = new Session({ role: 'host', peerId: hostPeerId(code), color, timeControl, variant, look: lookCard.look, onChange: changed });
     try {
       const room = await hostRoom(code, {
         onLink: link => s.attach(link),
@@ -636,7 +645,7 @@ async function join(code) {
       return;
     }
     net = joined;
-    session = new Session({ role: 'guest', peerId: joined.peerId, onChange: changed });
+    session = new Session({ role: 'guest', peerId: joined.peerId, look: lookCard.look, onChange: changed });
     session.attach(joined.link);
     $('#connecting-detail').textContent = '連上了，等房主開局…';
   } catch (err) {
@@ -672,7 +681,7 @@ async function resume(save) {
   let s;
   try {
     s = new Session({
-      role: save.role, peerId: save.role === 'host' ? hostPeerId(save.roomCode) : 'guest', restore: save, onChange: changed,
+      role: save.role, peerId: save.role === 'host' ? hostPeerId(save.roomCode) : 'guest', look: lookCard.look, restore: save, onChange: changed,
     });
   } catch {
     removeGame(save.roomCode, save.role);   // 存檔壞了
@@ -799,8 +808,9 @@ function dropLock() {
   lock = null;
 }
 
-/** 大廳：列出還沒下完、也沒在別的分頁開著的棋 */
+/** 大廳：列出還沒下完、也沒在別的分頁開著的棋；自定義的隊伍也可能在別的分頁改過 */
 async function renderLobby() {
+  lookCard.reload();
   const held = new Set((await navigator.locks?.query?.().catch(() => null))?.held?.map(l => l.name) ?? []);
   if (screen !== 'lobby') return;
   const items = [];
@@ -890,6 +900,7 @@ function changed(s) {
     orientation = s.myColor;
     gameDate = new Date();
   }
+  if (s.game) dress({ [s.myColor]: s.look, [opposite(s.myColor)]: s.peerLook });   // 各帶各的隊伍，再來一局換顏色時跟著人走
   if (s.game && screen !== 'game') show('game');
   if (screen === 'game') render();
 }
@@ -940,6 +951,27 @@ function setHash(code) {
   if (url !== location.pathname + location.search + location.hash) history.replaceState(null, '', url);
 }
 
+/* ─── 隊伍 ─── */
+
+/** 自己一個人用自定義的隊伍時（大廳、本機對下、跟電腦下）：color 那一方是自己的，另一方是原本的貓 */
+function localLooks(color) {
+  return { [color]: lookCard.look, [opposite(color)]: DEFAULT_LOOK };
+}
+
+/** 換隊伍，looks 是兩方的設定（look.js）。只重做有變的那一方；2D 的圖庫馬上換，3D 棋盤等 render() */
+function dress(looks) {
+  for (const side of ['w', 'b']) {
+    if (JSON.stringify(teams[side]?.look) === JSON.stringify(looks[side])) continue;
+    const team = makeTeam(looks[side], side), holder = document.createElement('template');
+    holder.innerHTML = teamSheet(team);
+    const sheet = holder.content.firstElementChild;
+    if (sheets[side]) sheets[side].replaceWith(sheet);
+    else document.body.prepend(sheet);
+    sheets[side] = sheet;
+    teams = { ...teams, [side]: team };
+  }
+}
+
 /* ─── 畫面 ─── */
 
 function currentGame() {
@@ -951,6 +983,7 @@ function render() {
   if (!g) return;
   const online = mode === 'online';
   const movable = online ? (session.canMove ? session.myColor : null) : (g.over || g.turn === aiColor ? null : g.turn);
+  view3d?.setTeams(teams);
   const key = [shownGameId, g.v, g.fen, orientation, movable].join('|');
   if (key !== boardKey) {
     boardKey = key;

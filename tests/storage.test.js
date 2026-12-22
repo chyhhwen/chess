@@ -1,6 +1,7 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { saveGame, loadGame, removeGame, listGames, getTab, setTab, clearTab, getView, setView, getCinematic, setCinematic, getMusic, setMusic, getSound, setSound, EXPIRE_MS } from '../js/storage.js';
+import { saveGame, loadGame, removeGame, listGames, getTab, setTab, clearTab, getView, setView, getCinematic, setCinematic, getMusic, setMusic, getSound, setSound, getLook, setLook, EXPIRE_MS } from '../js/storage.js';
+import { DEFAULT_LOOK } from '../js/look.js';
 
 /** 跟瀏覽器的 Storage 一樣的介面，存在 Map 裡 */
 class FakeStorage {
@@ -118,6 +119,22 @@ for (const [name, key, get, set] of [['過場', 'cine', getCinematic, setCinemat
     assert.equal(get(), true);
   });
 }
+
+test('自定義的隊伍：沒存過、看不懂的都是原本的貓；存了讀回來一樣，列存檔時不會被刪', () => {
+  assert.deepEqual(getLook(), DEFAULT_LOOK);
+  const mine = { ...DEFAULT_LOOK, pet: 'dog', eyes: '#123456' };
+  setLook(mine);
+  assert.deepEqual(getLook(), mine);
+  assert.equal(listGames().length, 0);
+  assert.deepEqual(getLook(), mine);
+  for (const bad of ['{壞掉的', 'null', JSON.stringify({ ...mine, pet: 'dragon' })]) {
+    localStorage.setItem('p2pchess:look', bad);
+    assert.deepEqual(getLook(), DEFAULT_LOOK);
+  }
+  Object.defineProperty(globalThis, 'localStorage', { get() { throw new Error('SecurityError'); }, configurable: true });
+  setLook(mine);
+  assert.deepEqual(getLook(), DEFAULT_LOOK);
+});
 
 test('存不了（空間滿了、被停用、沒有 storage）也不會丟錯', () => {
   const full = new FakeStorage();
