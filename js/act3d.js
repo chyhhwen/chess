@@ -118,18 +118,19 @@ function fullPose(type, { whole, parts = {}, shut = false }) {
   };
 }
 
-// 吃子過場（cine3d.js）裡，攻擊方衝過去之前先出的招：一種棋子一個，開頭、結尾都是原本的姿勢，接著就跳過去
-// - 士兵：壓低身體扭屁股，準備撲                - 騎士：往後仰、前腳在空中划，蓄力
-// - 主教：舉起爪子，用力往下一揮                - 城堡：貓縮進紙箱，箱子轟隆隆地抖（要撞過去了）
+// 吃子過場（cine3d.js）裡，攻擊方施法的動作：一種棋子一個，開頭、結尾都是原本的姿勢。
+// 做到 60%（CAST_AT）時咒語飛出去（spell3d.js），之後是收尾
+// - 士兵：壓低身體扭屁股蓄力，放的時候彈起來    - 騎士：往後仰、前腳在空中划，蓄力
+// - 主教：舉起爪子，用力往下一揮                - 城堡：貓縮進紙箱，箱子轟隆隆地震動地面
 // - 皇后：優雅地轉一圈，歪頭瞇眼                - 國王：皇冠彈起來，重重踩一下地
 
-/** 出招多久（毫秒） */
-export const ATTACK_MS = { p: 650, n: 700, b: 750, r: 800, q: 750, k: 750 };
+/** 施法的動作多久（毫秒） */
+export const ATTACK_MS = { p: 850, n: 900, b: 900, r: 950, q: 900, k: 950 };
 
 const ATTACKS = {
   p(t) {
-    const low = hold(t, 0, 0.25, 0.75, 1);
-    return { whole: { rx: -0.12 * low, rz: 0.15 * sin(6 * PI * t) * bump(t, 0.15, 0.9), ...squash(0.2 * low) } };
+    const low = hold(t, 0, 0.25, 0.5, 0.62);
+    return { whole: { y: 6 * bump(t, 0.55, 0.95), rx: -0.12 * low, rz: 0.15 * sin(8 * PI * t) * bump(t, 0.1, 0.6), ...squash(0.2 * low) } };
   },
   n(t) {
     const rear = hold(t, 0.1, 0.4, 0.8, 1), paddle = 2 * sin(10 * PI * t) * rear;
@@ -170,5 +171,5 @@ const ATTACKS = {
   },
 };
 
-/** 棋子 type 出招到 t（0 到 1）時的姿勢，格式跟 actPose 一樣 */
+/** 棋子 type 施法到 t（0 到 1）時的姿勢，格式跟 actPose 一樣 */
 export const attackPose = (type, t) => fullPose(type, ATTACKS[type](t));

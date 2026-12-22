@@ -16,7 +16,7 @@ import { ChatView } from './chat.js';
 import { newRoomCode, parseRoomCode, hostPeerId } from './protocol.js';
 import { Session, GRACE_MS, ABANDON_MS } from './session.js';
 import { hostRoom, joinRoom, keepTrying } from './net.js';
-import { saveGame, loadGame, removeGame, listGames, getTab, setTab, clearTab, AUTO_RESUME_MS, getView, setView as saveView, getCinematic, setCinematic } from './storage.js';
+import { saveGame, loadGame, removeGame, listGames, getTab, setTab, clearTab, AUTO_RESUME_MS, getView, setView as saveView, getCinematic, setCinematic, getSound, setSound } from './storage.js';
 import { Ai, LEVELS } from './ai.js';
 import { createBoard3D } from './board3d.js';
 
@@ -275,6 +275,12 @@ $('#cine').addEventListener('click', () => {
   if (view3d) view3d.cinematic = on;
   renderViewButton();
 });
+$('#sound').addEventListener('click', () => {
+  const on = !getSound();
+  setSound(on);
+  if (view3d) view3d.sound = on;
+  renderViewButton();
+});
 $('#new').addEventListener('click', () => {
   if (localGame.v > 0 && !localGame.over && !confirm('放棄這一盤，開新局？')) return;
   newLocalGame(localGame.timeControl);
@@ -292,6 +298,7 @@ async function useView(view) {
     try {
       view3d = await createBoard3D($('#board'));
       view3d.cinematic = getCinematic();
+      view3d.sound = getSound();
       board.setView(view3d);
     } catch (err) {
       console.error(err);
@@ -317,6 +324,10 @@ function renderViewButton() {
   cine.hidden = !view3d;
   cine.setAttribute('aria-pressed', String(on));
   cine.textContent = on ? '吃子過場：開' : '吃子過場：關';
+  const sound = $('#sound'), loud = getSound();
+  sound.hidden = !view3d || !on;   // 音效只有過場才有
+  sound.setAttribute('aria-pressed', String(loud));
+  sound.textContent = loud ? '音效：開' : '音效：關';
 }
 
 if (getView() === '3d') useView('3d');

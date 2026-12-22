@@ -12,6 +12,8 @@ const TAB_KEY = `${PREFIX}tab`;
 const VIEW_KEY = `${PREFIX}view`;
 /** 3D 吃子過場要不要播（每個瀏覽器記一次；沒存過是要播） */
 const CINE_KEY = `${PREFIX}cine`;
+/** 過場的音效要不要開（每個瀏覽器記一次；沒存過是開） */
+const SOUND_KEY = `${PREFIX}sound`;
 const GAME_KEY = /^p2pchess:([A-Z0-9]{6}):(host|guest)$/;
 /** 存檔格式的版本：改到讀不懂舊存檔時加 1，舊的直接丟掉（只是多了欄位、舊存檔還能用就不用加） */
 const VERSION = 1;
@@ -153,5 +155,22 @@ export function setCinematic(on) {
     store('localStorage')?.setItem(CINE_KEY, on ? 'on' : 'off');
   } catch {
     // 存不了：下次打開還是會播
+  }
+}
+
+/** 過場要不要有音效；沒存過、讀不到都是要 */
+export function getSound() {
+  try {
+    return store('localStorage')?.getItem(SOUND_KEY) !== 'off';
+  } catch {
+    return true;
+  }
+}
+
+export function setSound(on) {
+  try {
+    store('localStorage')?.setItem(SOUND_KEY, on ? 'on' : 'off');
+  } catch {
+    // 存不了：下次打開還是有聲音
   }
 }
