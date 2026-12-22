@@ -4,7 +4,7 @@
 
 [![P2P 西洋棋2 預告片](trailer/poster.jpg)](trailer/chess-trailer.mp4)
 
-[▶ 看預告片](trailer/chess-trailer.mp4)（79 秒，有聲音）　[第一支預告片](https://www.youtube.com/watch?v=0DHIGwvGSfo)（YouTube）
+[▶ 看預告片](https://www.youtube.com/watch?v=Osq-M-HOiKo)（79 秒，有聲音）　[第一支預告片](https://www.youtube.com/watch?v=0DHIGwvGSfo)（YouTube）
 
 > **目前進度：里程碑 5（棋鐘）完成，里程碑 7（跟電腦下）進行中**。已經可以用房間碼或邀請連結連線對下，可以選時制；提和、悔棋、投降、再來一局、聊天送表情、匯出 PGN 都能用；重新整理、關掉分頁、網路斷掉都能接回同一盤。
 > 跟電腦下已經可以玩（三種強度，手機上也玩過）。2D 的走子動畫還沒做。
